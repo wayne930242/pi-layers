@@ -6,7 +6,7 @@ Notable changes are recorded here in [Keep a Changelog][format] style.
 
 ### Added
 
-- Warn once per trusted layer about `skills`, `prompts`, `rules` and `context` paths its `layer.json` lists that do not exist, and show them as `missing` in `/layers` and the resolved event.
+- Warn once per startup or `/reload`, per trusted layer, about `skills`, `prompts`, `rules` and `context` paths its `layer.json` lists that do not exist, and show them as `missing` in `/layers` and the resolved event.
 
 ## [0.1.2] - 2026-12-04
 
