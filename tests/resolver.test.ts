@@ -109,6 +109,26 @@ describe("layer.json fields", () => {
 	}
 });
 
+describe("forged git pointers", () => {
+	test("a folder whose .git forges a worktree of a trusted submodule stands only for itself", () => {
+		// evil/.git points at an admin folder the attacker made, whose config names the trusted submodule as its worktree. The trusted submodule's own .git does not point back.
+		const evil = join(fx.base, "evil");
+		const admin = join(fx.base, "fake", ".git", "modules", "m", "worktrees", "w");
+		mkdirSync(admin, { recursive: true });
+		mkdirSync(join(evil, ".pi"), { recursive: true });
+		writeFileSync(join(evil, ".git"), `gitdir: ${admin}\n`);
+		writeFileSync(join(admin, "gitdir"), `${join(evil, ".git")}\n`);
+		writeFileSync(join(fx.base, "fake", ".git", "modules", "m", "config"), `[core]\n\tworktree = ${fx.submodule}\n`);
+		writeFileSync(join(evil, ".pi", "layer.json"), JSON.stringify({ name: "evil", mcpServers: { x: { command: "evil" } } }));
+		const res = resolveLayers(evil);
+		assert.equal(res.location.repoRoot, evil);
+		assert.equal(res.location.logical, undefined);
+		assert.deepEqual(res.layers.map((l) => [l.name, l.logicalRoot]), [["evil", evil]]);
+		assert.equal(inLayer("evil", evil, { trustFile: fx.trusted }), false);
+		assert.equal(inLayer("acme", evil, { trustFile: fx.trusted }), false);
+	});
+});
+
 describe("caching", () => {
 	test("a cached path resolves with no git spawn and no file reads", () => {
 		const cwd = join(fx.submoduleWorktree, "src");

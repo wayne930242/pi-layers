@@ -44,17 +44,33 @@ const linkedCommon = (c: Extract<Located, { kind: "linked" }>) => resolve(c.root
  */
 export function repositoryOf(checkout: Located, disk: Disk): string {
 	if (checkout.kind !== "linked") return checkout.root;
-	const common = linkedCommon(checkout);
+	const common = physical(linkedCommon(checkout));
+	const claimed = claimedRepository(common, disk);
+	// The worktree side alone is not proof: everything it names can be forged by whoever made the folder. The repository has to name the same git folder from its own side.
+	return claimed !== undefined && ownsGitDir(claimed, common, disk) ? claimed : checkout.root;
+}
+
+/** Whether `repo`'s own `.git` is `common` (a main checkout) or a `gitdir:` file resolving to it (a submodule checkout). */
+function ownsGitDir(repo: string, common: string, disk: Disk): boolean {
+	const git = join(repo, ".git");
+	const kind = disk.kind(git);
+	if (kind === "dir") return physical(git) === common;
+	if (kind !== "file") return false;
+	const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(disk.read(git) ?? "")?.[1];
+	return pointer !== undefined && physical(resolve(repo, pointer)) === common;
+}
+
+function claimedRepository(common: string, disk: Disk): string | undefined {
 	for (let dir = common; dirname(dir) !== dir; dir = dirname(dir)) {
 		if (basename(dir) !== "modules") continue;
 		const admin = dirname(dir);
 		const worktrees = dirname(admin);
 		const main = basename(admin) === ".git";
 		if (!main && !(basename(worktrees) === "worktrees" && basename(dirname(worktrees)) === ".git")) continue;
-		const configured = localConfig(physical(common), disk).worktree;
+		const configured = localConfig(common, disk).worktree;
 		if (configured) return physical(resolve(common, configured));
 		const back = main ? undefined : disk.read(join(admin, "gitdir"))?.trim();
-		if (!main && !back) break;
+		if (!main && !back) return undefined;
 		const parent = back ? dirname(resolve(admin, back)) : dirname(admin);
 		// Nested modules/ folders are administrative. A module named differently from its checkout path needs core.worktree.
 		return physical(join(parent, ...relative(dir, common).split(sep).filter((part) => part !== "modules")));
