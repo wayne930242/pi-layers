@@ -1,0 +1,50 @@
+{
+  "name": "pi-layers",
+  "version": "0.1.0",
+  "description": "Directory layers for pi: an umbrella folder's skills, prompts, instructions, path-scoped rules and MCP servers reach every session inside it, including git submodules and linked worktrees that live elsewhere",
+  "type": "module",
+  "license": "MIT",
+  "author": "wayne930242",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wayne930242/pi-layers.git"
+  },
+  "homepage": "https://github.com/wayne930242/pi-layers#readme",
+  "keywords": [
+    "pi-package",
+    "pi",
+    "pi-coding-agent",
+    "extension",
+    "monorepo",
+    "submodule",
+    "worktree",
+    "rules",
+    "skills",
+    "agents-md"
+  ],
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": "./src/api.ts"
+  },
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test --test-force-exit tests/*.test.ts"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2"
+  }
+}
