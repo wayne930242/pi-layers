@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext, McpServerConfig } from "@earendil-works/pi-coding-agent";
 import { resolve } from "node:path";
-import { layerContextFiles } from "./context.ts";
+import { type ContextFile, layerContextFiles } from "./context.ts";
 import { expandHome, physical } from "./disk.ts";
 import { applyToPrompt } from "./prompt.ts";
 import { logicalPath } from "./resolver.ts";
@@ -34,6 +34,8 @@ function fileTarget(event: { toolName: string; input?: unknown; isError?: boolea
 export function createLayersExtension(options: LayersOptions = {}) {
 	return function layers(pi: ExtensionAPI): void {
 		let snapshot: Snapshot | undefined;
+		// The context files pi loaded itself, as the last prompt showed them; until then the views estimate them.
+		let loaded: ContextFile[] | undefined;
 		let pending: ScopedRule[] = [];
 		// Replies asked for before the first resolution, answered when it is ready.
 		let waiting: Array<(resolution: ResolvedEvent) => void> = [];
@@ -73,9 +75,10 @@ export function createLayersExtension(options: LayersOptions = {}) {
 			if (next.trust.error) tell(notify, `trust:${next.trust.error}`, `pi-layers: ignored ${next.trust.file}: ${next.trust.error}`, "warning");
 			for (const layer of next.untrusted) tell(notify, `untrusted:${layer.root}`, `pi-layers: layer ${layer.name} at ${layer.root} is not trusted, so nothing of it loads; to trust it, ${trustHint(next.trust, layer.logicalRoot)}`, "warning");
 			syncServers(next, notify);
+			if (snapshot?.cwd !== cwd) loaded = undefined;
 			snapshot = next;
 			pending = next.rules.scoped;
-			const published = view(next);
+			const published = view(next, loaded);
 			pi.events.emit(RESOLVED_EVENT, published);
 			const queued = waiting;
 			waiting = [];
@@ -92,8 +95,8 @@ export function createLayersExtension(options: LayersOptions = {}) {
 				if (typeof reply === "function") waiting.push(reply as (resolution: ResolvedEvent) => void);
 				return;
 			}
-			if (typeof reply === "function") reply(view(snapshot));
-			else pi.events.emit(RESOLVED_EVENT, view(snapshot));
+			if (typeof reply === "function") reply(view(snapshot, loaded));
+			else pi.events.emit(RESOLVED_EVENT, view(snapshot, loaded));
 		});
 
 		pi.on("session_start", (_event, ctx) => {
@@ -108,7 +111,7 @@ export function createLayersExtension(options: LayersOptions = {}) {
 
 		pi.on("before_agent_start", (event, ctx) => {
 			const s = current(ctx.cwd, ctx);
-			const loaded = event.systemPromptOptions?.contextFiles ?? [];
+			loaded = (event.systemPromptOptions?.contextFiles ?? []).map((file) => ({ path: file.path, content: "" }));
 			const files = [...layerContextFiles(s.trusted, loaded), ...s.rules.inline.map((rule) => ({ path: rule.file, content: rule.body }))];
 			return applyToPrompt(event, { files, pointers: rulePointers(s.rules.scoped) });
 		});
@@ -148,7 +151,7 @@ export function createLayersExtension(options: LayersOptions = {}) {
 			description: "Show the layers of this folder, their trust, and what each contributes",
 			handler: async (_args, ctx) => {
 				const s = current(ctx.cwd, ctx);
-				ctx.ui.notify(describe(s), "info");
+				ctx.ui.notify(describe(s, loaded), "info");
 			},
 		});
 	};

@@ -41,6 +41,16 @@ export function resourcePaths(resolution: Resolution, trusted: readonly Layer[])
 	return { skillPaths: [...new Set(skillPaths)], promptPaths: [...new Set(promptPaths)] };
 }
 
+/** The context files pi loads itself for a working folder, as far as pi-layers can tell before a prompt shows the real list: `AGENTS.md`, else `CLAUDE.md`, in the folder and each parent. */
+export function nativeContextFiles(resolution: Resolution): ContextFile[] {
+	const out: ContextFile[] = [];
+	for (let dir = resolution.location.physical; ; dir = dirname(dir)) {
+		const found = ["AGENTS.md", "CLAUDE.md"].map((name) => join(dir, name)).find((path) => realDisk.kind(path) === "file");
+		if (found) out.push({ path: found, content: "" });
+		if (dirname(dir) === dir) return out;
+	}
+}
+
 /** The context files of trusted layers that pi has not loaded itself, each titled with its layer. */
 export function layerContextFiles(trusted: readonly Layer[], loaded: readonly ContextFile[]): ContextFile[] {
 	const have = new Set(loaded.map((file) => realOr(file.path)));

@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { layerServers, resourcePaths, ruleSources } from "./context.ts";
+import { type ContextFile, layerContextFiles, layerServers, nativeContextFiles, resourcePaths, ruleSources } from "./context.ts";
 import type { Disk } from "./disk.ts";
 import { type Layer, type Resolution, resolveLayers } from "./resolver.ts";
 import { loadRules, type RuleSet } from "./rules.ts";
@@ -61,8 +61,10 @@ export interface ResolvedEvent {
 	trustFile: string;
 }
 
-export function view(snapshot: Snapshot): ResolvedEvent {
+/** `loaded` is what pi loaded itself, from the last prompt; before one, pi-layers' estimate of it. Context is reported by the same function that injects it. */
+export function view(snapshot: Snapshot, loaded: readonly ContextFile[] = nativeContextFiles(snapshot.resolution)): ResolvedEvent {
 	const rules = [...snapshot.rules.inline, ...snapshot.rules.scoped];
+	const injected = layerContextFiles(snapshot.trusted, loaded).map((file) => file.path);
 	const layers = snapshot.resolution.layers.map((layer): LayerView => {
 		const trusted = snapshot.trusted.includes(layer);
 		const mine = (paths: string[], declared: string[]) => (trusted ? paths.filter((path) => declared.some((entry) => join(layer.root, entry) === path)) : []);
@@ -75,7 +77,7 @@ export function view(snapshot: Snapshot): ResolvedEvent {
 			contributes: {
 				skills: mine(snapshot.skillPaths, layer.config.skills),
 				prompts: mine(snapshot.promptPaths, layer.config.prompts),
-				context: trusted && layer.viaLogical ? layer.config.context.map((entry) => join(layer.root, entry)) : [],
+				context: trusted ? injected.filter((path) => layer.config.context.some((entry) => join(layer.root, entry) === path)) : [],
 				rules: rules.filter((rule) => rule.label === `layer ${layer.name}` && rule.root === layer.root).map((rule) => rule.file),
 				mcpServers: [...snapshot.servers].filter(([, s]) => s.layer === layer).map(([name]) => name),
 			},
@@ -85,8 +87,8 @@ export function view(snapshot: Snapshot): ResolvedEvent {
 }
 
 /** The `/layers` report. */
-export function describe(snapshot: Snapshot): string {
-	const v = view(snapshot);
+export function describe(snapshot: Snapshot, loaded?: readonly ContextFile[]): string {
+	const v = view(snapshot, loaded);
 	const lines = [`pi-layers for ${v.cwd}`];
 	if (v.location.logical) lines.push(`  stands for ${v.location.logical}`);
 	if (v.layers.length === 0) lines.push("  no layers");

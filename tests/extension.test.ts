@@ -117,6 +117,20 @@ describe("events and command", () => {
 		assert.deepEqual(h.query(), resolved);
 	});
 
+	test("contributes.context lists what is injected: existing files pi has not loaded itself", async () => {
+		const atRoot = harness(fx.umbrella, { trustFile: fx.trusted });
+		await atRoot.start();
+		const contextOf = (h: ReturnType<typeof harness>) => (h.emitted.filter((e) => e.channel === "pi-layers:resolved").at(-1)?.data as { layers: Array<{ contributes: { context: string[] } }> }).layers[0]?.contributes.context;
+		const readme = join(fx.umbrella, "docs", "readme.md");
+		assert.deepEqual(contextOf(atRoot), [readme], "pi loads the root's AGENTS.md itself; missing files are not listed");
+		const { contextFiles } = await atRoot.prompt(nativeAgents(fx.umbrella));
+		assert.deepEqual(contextFiles.filter((f) => f.path.startsWith(join(fx.umbrella, "docs"))).map((f) => f.path), [readme]);
+
+		const outside = harness(fx.submoduleWorktree, { trustFile: fx.trusted });
+		await outside.start();
+		assert.deepEqual(contextOf(outside), [join(fx.umbrella, "AGENTS.md"), readme]);
+	});
+
 	test("a query sent before the first session start is answered once the resolution is ready", async () => {
 		const h = harness(fx.submoduleWorktree, { trustFile: fx.trusted });
 		const answers: unknown[] = [];

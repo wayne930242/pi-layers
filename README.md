@@ -104,7 +104,7 @@ The working folder's own repository counts as an implicit layer for rules: its `
 
 ## `/layers`
 
-Shows the resolved layers for the session's folder, whether each is trusted, what each contributed, any skipped `layer.json`, and the trust file in use.
+Shows the resolved layers for the session's folder, whether each is trusted, what each contributed, any skipped `layer.json`, and the trust file in use. The context it lists comes from the same function that adds context files to the prompt, so it names only existing files that pi did not load itself. Before the first prompt, which files pi loaded is estimated from the `AGENTS.md` (else `CLAUDE.md`) in the folder and its parents; after it, the prompt's own list is used.
 
 ## For other extensions
 

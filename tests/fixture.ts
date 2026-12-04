@@ -61,6 +61,7 @@ export function buildFixture(): Fixture {
 			name: "acme",
 			skills: ["skills"],
 			prompts: ["prompts"],
+			context: ["AGENTS.md", "docs/readme.md", "docs/missing.md"],
 			mcpServers: { hq: { command: "node", args: ["-e", ""] } },
 		}),
 	);
