@@ -108,6 +108,18 @@ describe("events and command", () => {
 		assert.deepEqual(h.query(), resolved);
 	});
 
+	test("a query sent before the first session start is answered once the resolution is ready", async () => {
+		const h = harness(fx.submoduleWorktree, { trustFile: fx.trusted });
+		const answers: unknown[] = [];
+		h.emit("pi-layers:query", { reply: (resolution: unknown) => answers.push(resolution) });
+		assert.equal(answers.length, 0);
+		await h.start();
+		assert.equal(answers.length, 1);
+		assert.deepEqual((answers[0] as { layers: Array<{ name: string }> }).layers.map((l) => l.name), ["acme"]);
+		await h.fire("session_start", { reason: "reload" });
+		assert.equal(answers.length, 1, "answered once");
+	});
+
 	test("8. an invalid layer.json is a visible warning", async () => {
 		const h = harness(join(fx.broken, "sub"), { trustFile: fx.trusted });
 		await h.start();

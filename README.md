@@ -126,7 +126,7 @@ pi.events.on("pi-layers:resolved", (resolution) => { /* after every session star
 pi.events.emit("pi-layers:query", { reply: (resolution) => { /* the current resolution */ } });
 ```
 
-A `pi-layers:query` without a `reply` function makes the extension emit `pi-layers:resolved` again.
+A `pi-layers:query` without a `reply` function makes the extension emit `pi-layers:resolved` again. A query sent before the extension's first session start is answered once that resolution is ready: a `reply` is called then, and a bare query is covered by the `pi-layers:resolved` event the session start emits.
 
 ## Non-goals
 

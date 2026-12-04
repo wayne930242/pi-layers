@@ -5,7 +5,7 @@ import { expandHome, physical } from "./disk.ts";
 import { applyToPrompt } from "./prompt.ts";
 import { logicalPath } from "./resolver.ts";
 import { matchRules, rulePointers, type ScopedRule } from "./rules.ts";
-import { describe, type Snapshot, takeSnapshot, view } from "./snapshot.ts";
+import { describe, type ResolvedEvent, type Snapshot, takeSnapshot, view } from "./snapshot.ts";
 import { defaultTrustFile, trustHint } from "./trust.ts";
 
 // The pi extension: on session start (and when the session's folder changes) it resolves the folder's layers and wires what trusted layers contribute into pi: skill and prompt folders, context
@@ -35,6 +35,8 @@ export function createLayersExtension(options: LayersOptions = {}) {
 	return function layers(pi: ExtensionAPI): void {
 		let snapshot: Snapshot | undefined;
 		let pending: ScopedRule[] = [];
+		// Replies asked for before the first resolution, answered when it is ready.
+		let waiting: Array<(resolution: ResolvedEvent) => void> = [];
 		const registered = new Set<string>();
 		const told = new Set<string>();
 
@@ -73,7 +75,11 @@ export function createLayersExtension(options: LayersOptions = {}) {
 			syncServers(next, notify);
 			snapshot = next;
 			pending = next.rules.scoped;
-			pi.events.emit(RESOLVED_EVENT, view(next));
+			const published = view(next);
+			pi.events.emit(RESOLVED_EVENT, published);
+			const queued = waiting;
+			waiting = [];
+			for (const reply of queued) reply(published);
 			return next;
 		};
 
@@ -81,7 +87,11 @@ export function createLayersExtension(options: LayersOptions = {}) {
 
 		const unsubscribe = pi.events.on(QUERY_EVENT, (data) => {
 			const reply = data !== null && typeof data === "object" ? (data as { reply?: unknown }).reply : undefined;
-			if (!snapshot) return;
+			if (!snapshot) {
+				// Before the first session start there is nothing to answer yet; a reply waits for the resolution, a bare query is served by the resolved event that start emits.
+				if (typeof reply === "function") waiting.push(reply as (resolution: ResolvedEvent) => void);
+				return;
+			}
 			if (typeof reply === "function") reply(view(snapshot));
 			else pi.events.emit(RESOLVED_EVENT, view(snapshot));
 		});

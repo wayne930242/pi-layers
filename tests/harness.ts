@@ -22,6 +22,8 @@ export interface Harness {
 	read(path: string, toolName?: string): Promise<string[]>;
 	fire(event: string, payload?: unknown): Promise<unknown>;
 	query(): unknown;
+	/** Emits on the shared event bus, as another extension would. */
+	emit(channel: string, data: unknown): void;
 	/** Runs a registered command with the session context. */
 	run(name: string, args?: string): Promise<unknown>;
 }
@@ -78,6 +80,7 @@ export function harness(cwd: string, options: LayersOptions): Harness {
 		const out = (await fire("tool_result", { toolName, toolCallId: "t1", input: { path }, content, isError: false })) as { content?: Array<{ text: string }> } | undefined;
 		return (out?.content ?? content).slice(1).map((block) => block.text);
 	};
+	h.emit = (channel: string, data: unknown) => pi.events.emit(channel, data);
 	h.run = async (name: string, args = "") => h.commands!.get(name)?.(args, ctx);
 	h.query = () => {
 		let answer: unknown;
