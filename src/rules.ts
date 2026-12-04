@@ -1,0 +1,134 @@
+import { readdirSync, readFileSync, realpathSync, statSync, type Dirent } from "node:fs";
+import { isAbsolute, join, relative, sep } from "node:path";
+import { compileGlobs, matchesGlobs } from "./glob.ts";
+import { parseFrontmatter, stripBlockComments } from "./markdown.ts";
+
+// Rules: every `*.md` under a layer's rules folders. A rule without `paths:` frontmatter applies always and is inlined into the system prompt; a rule with `paths:` (globs relative to the layer root)
+// is listed as a pointer, and its body is added to the result of the first read/edit/write that touches a matching file, once per rule until compaction or /tree.
+// Behaviour follows pi-code `extensions/claude-rules.ts` (MIT, ilovepixelart, v1.10.2).
+
+export interface RuleSource {
+	/** How the prompt names where the rules come from, e.g. `layer acme`. */
+	label: string;
+	/** The folder `paths:` globs are relative to, physical. */
+	root: string;
+	/** The path `root` stands for; globs match against it too, so an umbrella rule covers files in an outside worktree. */
+	logicalRoot: string;
+	/** Absolute rules folders. */
+	dirs: string[];
+}
+
+export interface InlineRule {
+	file: string;
+	body: string;
+	label: string;
+	/** The root of the source the rule came from. */
+	root: string;
+}
+
+export interface ScopedRule {
+	file: string;
+	paths: string[];
+	globs: RegExp[];
+	body: string;
+	roots: string[];
+	label: string;
+	root: string;
+}
+
+export interface RuleSet {
+	inline: InlineRule[];
+	scoped: ScopedRule[];
+}
+
+const realOr = (path: string): string => {
+	try {
+		return realpathSync(path);
+	} catch {
+		return path;
+	}
+};
+
+/** Every `.md` below `dir`, sorted, following symlinked folders once. */
+function markdownFiles(dir: string, visited = new Set<string>()): string[] {
+	const real = realOr(dir);
+	if (visited.has(real)) return [];
+	visited.add(real);
+	let entries: Dirent[];
+	try {
+		entries = readdirSync(dir, { withFileTypes: true });
+	} catch {
+		return [];
+	}
+	entries.sort((a, b) => a.name.localeCompare(b.name, "en"));
+	const out: string[] = [];
+	for (const entry of entries) {
+		const full = join(dir, entry.name);
+		let isDir = entry.isDirectory();
+		let isFile = entry.isFile();
+		if (entry.isSymbolicLink()) {
+			try {
+				const stat = statSync(full);
+				isDir = stat.isDirectory();
+				isFile = stat.isFile();
+			} catch {
+				continue;
+			}
+		}
+		if (isDir) out.push(...markdownFiles(full, visited));
+		else if (isFile && entry.name.endsWith(".md")) out.push(full);
+	}
+	return out;
+}
+
+/** The rules of every source, outer source first. A file reached twice (the umbrella as a layer and as the checkout) counts once, at its first place. */
+export function loadRules(sources: readonly RuleSource[]): RuleSet {
+	const set: RuleSet = { inline: [], scoped: [] };
+	const seen = new Set<string>();
+	for (const source of sources) {
+		for (const dir of source.dirs) {
+			for (const file of markdownFiles(dir)) {
+				const real = realOr(file);
+				if (seen.has(real)) continue;
+				seen.add(real);
+				let text: string;
+				try {
+					text = readFileSync(file, "utf8");
+				} catch {
+					continue;
+				}
+				const parsed = parseFrontmatter(text);
+				const body = stripBlockComments(parsed.body).trim();
+				if (!body) continue;
+				if (parsed.paths.length === 0) set.inline.push({ file, body, label: source.label, root: source.root });
+				else set.scoped.push({ file, paths: parsed.paths, globs: compileGlobs(parsed.paths), body, roots: [...new Set([source.root, source.logicalRoot])], label: source.label, root: source.root });
+			}
+		}
+	}
+	return set;
+}
+
+/** The pointer list for scoped rules, grouped by where they come from. Empty when there are none. */
+export function rulePointers(scoped: readonly ScopedRule[]): string {
+	if (scoped.length === 0) return "";
+	const groups = new Map<string, ScopedRule[]>();
+	for (const rule of scoped) groups.set(rule.label, [...(groups.get(rule.label) ?? []), rule]);
+	const lists = [...groups].map(([label, rules]) => `Path-scoped rules from ${label}:\n\n${rules.map((rule) => `- ${rule.file} — applies when working on: ${rule.paths.join(", ")}`).join("\n")}`);
+	return `${lists.join("\n\n")}\n\nRead the relevant rule file with the read tool before working on the files it covers.`;
+}
+
+const inside = (rel: string): boolean => rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+
+/** Splits pending rules into those a touched file matches and those still waiting. `targets` are the file's absolute paths (physical and logical). */
+export function matchRules(pending: readonly ScopedRule[], targets: readonly string[]): { matched: ScopedRule[]; remaining: ScopedRule[] } {
+	const matched: ScopedRule[] = [];
+	const remaining: ScopedRule[] = [];
+	for (const rule of pending) {
+		const hit = rule.roots.some((root) => targets.some((target) => {
+			const rel = relative(root, target);
+			return inside(rel) && matchesGlobs(rel, rule.globs);
+		}));
+		(hit ? matched : remaining).push(rule);
+	}
+	return { matched, remaining };
+}
