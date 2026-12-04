@@ -1,5 +1,5 @@
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { type Disk, physical } from "./disk.ts";
+import { ancestors, type Disk, physical, under } from "./disk.ts";
 import { localConfig } from "./gitconfig.ts";
 
 // Which git checkout a folder belongs to, and the path it stands for inside its superproject. A linked worktree has a `.git` file pointing at `<repo>/.git/worktrees/<name>`, a main checkout a `.git`
@@ -94,4 +94,32 @@ export function placeOf(path: string, disk: Disk): Place {
 	if (checkout.kind === "none") return { checkout, logical: path };
 	const repo = repositoryOf(checkout, disk);
 	return { checkout, root: checkout.root, repo, logical: join(repo, relative(checkout.root, path)) };
+}
+
+/** How many enclosing checkouts are followed before giving up; a deeper or looping layout stops there with what it has. */
+const MAX_DEPTH = 32;
+
+/**
+ * The path a physical path stands for, followed through every enclosing checkout: a submodule inside a superproject that is itself a linked worktree stands for the submodule's place in the
+ * superproject's main checkout. Each step moves to the folder above the checkout's repository, so the walk ends at the top of the tree or at the depth limit.
+ */
+export function logicalOf(path: string, disk: Disk, depth = 0): string {
+	const place = placeOf(path, disk);
+	if (!place.root || !place.repo || depth >= MAX_DEPTH) return place.logical;
+	const parent = dirname(place.repo);
+	if (parent === place.repo) return place.logical;
+	return join(logicalOf(parent, disk, depth + 1), basename(place.repo), relative(place.root, path));
+}
+
+/**
+ * The folders at and above `path` where layers are looked for, outermost first: inside each checkout its own physical folders (a worktree's files, never the main checkout's), and above it the
+ * folders around the checkout it stands for, repeated through every enclosing checkout.
+ */
+export function standingChain(path: string, disk: Disk, depth = 0): string[] {
+	const place = placeOf(path, disk);
+	if (!place.root || !place.repo || depth >= MAX_DEPTH) return ancestors(path);
+	const root = place.root;
+	const inside = ancestors(path).filter((dir) => under(dir, root));
+	const parent = dirname(place.repo);
+	return [...(parent === place.repo ? [] : standingChain(parent, disk, depth + 1)), ...inside];
 }

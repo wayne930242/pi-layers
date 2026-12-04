@@ -66,7 +66,7 @@ A layer is trusted when its root is at or below a listed path. A layer read from
 For a working folder, pi-layers looks for `.pi/layer.json` in:
 
 1. every ancestor of the folder, with symlinks resolved;
-2. when the folder is in a linked worktree, the ancestors of the path the worktree stands for, but only those above the worktree's own repository. A worktree of the submodule `~/work/acme/apps/svc` that lives at `~/worktrees/svc/feature` stands for `~/work/acme/apps/svc`, so it finds the layer at `~/work/acme`. A worktree of `~/work/acme` itself stands for `~/work/acme` and uses its own committed copy of the layer.
+2. when the folder is in a linked worktree, the ancestors of the path the worktree stands for, but only those above the worktree's own repository. A worktree of the submodule `~/work/acme/apps/svc` that lives at `~/worktrees/svc/feature` stands for `~/work/acme/apps/svc`, so it finds the layer at `~/work/acme`. A worktree of `~/work/acme` itself stands for `~/work/acme` and uses its own committed copy of the layer. The walk repeats through every enclosing checkout: a submodule of a superproject worktree that lives outside `~/work`, and any worktree of that submodule, still reach layers above `~/work/acme`, while the superproject's layer is read from the superproject worktree's own copy.
 
 Inside the worktree's own repository the worktree's files are always used. The main checkout may be on another branch, so its copy is never read.
 

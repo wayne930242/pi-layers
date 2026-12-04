@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { after, before, describe, mock, test } from "node:test";
 import { inLayer, resolveLayers } from "../src/api.ts";
 import { realDisk, type Disk } from "../src/disk.ts";
-import { buildFixture, type Fixture } from "./fixture.ts";
+import { buildFixture, buildNestedTree, type Fixture } from "./fixture.ts";
 
 let fx: Fixture;
 before(() => {
@@ -107,6 +107,26 @@ describe("layer.json fields", () => {
 			}
 		});
 	}
+});
+
+describe("a superproject that is itself a linked worktree", () => {
+	let tree: ReturnType<typeof buildNestedTree> | undefined;
+	const nested = () => (tree ??= buildNestedTree(fx));
+
+	test("its submodule reaches the layers above the superproject's main checkout, reading the superproject's own copy", () => {
+		const t = nested();
+		const res = resolveLayers(t.worktreeSubmodule);
+		assert.deepEqual(res.layers.map((l) => [l.name, l.root, l.viaLogical]), [["outer", t.org, true], ["acme", t.umbrellaWorktree, false]]);
+		assert.equal(res.location.logical, join(t.umbrella, "apps", "svc"));
+	});
+
+	test("a worktree of that submodule reaches them too", () => {
+		const t = nested();
+		const res = resolveLayers(join(t.worktreeSubmoduleWorktree, "src"));
+		assert.equal(res.location.repoRoot, t.worktreeSubmodule);
+		assert.deepEqual(res.layers.map((l) => [l.name, l.root, l.logicalRoot, l.viaLogical]), [["outer", t.org, t.org, true], ["acme", t.umbrellaWorktree, t.umbrella, true]]);
+		assert.equal(res.location.logical, join(t.umbrella, "apps", "svc", "src"));
+	});
 });
 
 describe("forged git pointers", () => {

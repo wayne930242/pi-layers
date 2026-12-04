@@ -1,5 +1,5 @@
-import { basename, dirname, join } from "node:path";
-import { placeOf, type Checkout } from "./checkout.ts";
+import { basename, join } from "node:path";
+import { logicalOf, placeOf, standingChain, type Checkout } from "./checkout.ts";
 import { ancestors, type Disk, physical, realDisk, recordingDisk, type Seen, unchanged, under } from "./disk.ts";
 import { type LayerConfig, parseLayerConfig } from "./layer-config.ts";
 
@@ -81,27 +81,27 @@ export function resolveLayers(cwd: string, options: ResolveOptions = {}): Resolu
 
 /** The logical location of a physical folder: where it stands inside the checkout its own checkout belongs to. */
 export function logicalPath(path: string, disk: Disk = realDisk): string {
-	return placeOf(physical(path), disk).logical;
+	return logicalOf(physical(path), disk);
 }
 
 function compute(cwd: string, real: string, disk: Disk): Resolution {
 	const place = placeOf(real, disk);
+	const logical = logicalOf(real, disk);
 	const location: Location = {
 		cwd,
 		physical: real,
 		kind: place.checkout.kind,
 		...(place.root ? { checkoutRoot: place.root, repoRoot: place.repo } : {}),
-		...(place.logical !== real ? { logical: place.logical } : {}),
+		...(logical !== real ? { logical } : {}),
 	};
-	const physicalChain = ancestors(real);
-	const candidates = place.checkout.kind === "linked" && place.repo && place.root ? ordered(physicalChain, ancestors(dirname(place.repo)), place.root) : physicalChain;
+	const candidates = ordered(ancestors(real), standingChain(real, disk));
 	const layers: Layer[] = [];
 	const warnings: LayerWarning[] = [];
 	for (const dir of candidates) {
 		const file = join(dir, LAYER_FILE);
 		if (disk.kind(file) !== "file") continue;
 		const text = disk.read(file);
-		const logicalRoot = placeOf(dir, disk).logical;
+		const logicalRoot = logicalOf(dir, disk);
 		const parsed = text === undefined ? { error: "unreadable" } : parseLayerConfig(text, logicalRoot);
 		if ("error" in parsed) {
 			warnings.push({ path: file, message: `layer skipped: ${parsed.error}` });
@@ -110,20 +110,17 @@ function compute(cwd: string, real: string, disk: Disk): Resolution {
 		for (const message of parsed.warnings) warnings.push({ path: file, message });
 		layers.push({ name: parsed.config.name, root: dir, logicalRoot, config: parsed.config, viaLogical: !under(real, dir) });
 	}
-	const app = place.root && place.repo ? { name: basename(place.repo), root: place.root, logicalRoot: place.repo } : undefined;
+	const app = place.root && place.repo ? { name: basename(place.repo), root: place.root, logicalRoot: logicalOf(place.root, disk) } : undefined;
 	return { location, layers, ...(app ? { app } : {}), warnings };
 }
 
 /**
- * One outer-to-inner order for two chains: folders both share, then the physical folders above the checkout (where the worktree lives), then the logical folders (the umbrella it belongs to),
- * then the checkout itself and the folders inside it, nearest the working folder last.
+ * One outer-to-inner order for the physical chain and the chain of folders the working folder stands in: the folders both start with, then the physical folders only (where a worktree lives),
+ * then the rest of the standing chain (the umbrella it belongs to, down to the checkout itself and the working folder).
  */
-function ordered(physicalChain: string[], logicalChain: string[], checkoutRoot: string): string[] {
-	const inPhysical = new Set(physicalChain);
-	const inLogical = new Set(logicalChain);
-	const common = physicalChain.filter((dir) => inLogical.has(dir));
-	const above = physicalChain.filter((dir) => !inLogical.has(dir) && !under(dir, checkoutRoot));
-	const logicalOnly = logicalChain.filter((dir) => !inPhysical.has(dir));
-	const inside = physicalChain.filter((dir) => !inLogical.has(dir) && under(dir, checkoutRoot));
-	return [...common, ...above, ...logicalOnly, ...inside];
+function ordered(physicalChain: string[], standing: string[]): string[] {
+	const inStanding = new Set(standing);
+	let lead = 0;
+	while (lead < standing.length && standing[lead] === physicalChain[lead]) lead++;
+	return [...standing.slice(0, lead), ...physicalChain.filter((dir) => !inStanding.has(dir)), ...standing.slice(lead)];
 }

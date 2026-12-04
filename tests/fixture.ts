@@ -100,3 +100,35 @@ export function buildFixture(): Fixture {
 
 	return { base, umbrella, submodule, submoduleWorktree, umbrellaWorktree, unrelated, broken, trusted, untrusted, cleanup: () => rmSync(base, { recursive: true, force: true }) };
 }
+
+export interface NestedTree {
+	/** Holds the `outer` layer and the umbrella's main checkout. */
+	org: string;
+	umbrella: string;
+	/** A linked worktree of the umbrella outside `org`, with its submodule initialised. */
+	umbrellaWorktree: string;
+	/** The submodule checkout inside that worktree. */
+	worktreeSubmodule: string;
+	/** A linked worktree of that submodule, elsewhere. */
+	worktreeSubmoduleWorktree: string;
+}
+
+/** An `outer` layer above an umbrella's main checkout, reached from a superproject worktree that lives outside it. */
+export function buildNestedTree(fx: Fixture): NestedTree {
+	const org = join(fx.base, "org");
+	put(join(org, ".pi", "layer.json"), JSON.stringify({ name: "outer" }));
+	const umbrella = join(org, "umbrella");
+	put(join(umbrella, ".pi", "layer.json"), JSON.stringify({ name: "acme" }));
+	git(umbrella, "init", "-q");
+	git(umbrella, "add", ".");
+	git(umbrella, "commit", "-qm", "init");
+	git(umbrella, "submodule", "add", "-q", `file://${join(fx.base, "svc-source")}`, "apps/svc");
+	git(umbrella, "commit", "-qm", "add service");
+	const umbrellaWorktree = join(fx.base, "elsewhere", "uw");
+	git(umbrella, "worktree", "add", "-q", umbrellaWorktree, "-b", "uw");
+	git(umbrellaWorktree, "submodule", "update", "--init", "-q");
+	const worktreeSubmodule = join(umbrellaWorktree, "apps", "svc");
+	const worktreeSubmoduleWorktree = join(fx.base, "elsewhere", "wt", "svc-uw");
+	git(worktreeSubmodule, "worktree", "add", "-q", worktreeSubmoduleWorktree, "-b", "svc-uw");
+	return { org, umbrella, umbrellaWorktree, worktreeSubmodule, worktreeSubmoduleWorktree };
+}
