@@ -1,0 +1,147 @@
+import type { ExtensionAPI, ExtensionContext, McpServerConfig } from "@earendil-works/pi-coding-agent";
+import { resolve } from "node:path";
+import { layerContextFiles } from "./context.ts";
+import { expandHome, physical } from "./disk.ts";
+import { applyToPrompt } from "./prompt.ts";
+import { logicalPath } from "./resolver.ts";
+import { matchRules, rulePointers, type ScopedRule } from "./rules.ts";
+import { describe, type Snapshot, takeSnapshot, view } from "./snapshot.ts";
+import { defaultTrustFile, trustHint } from "./trust.ts";
+
+// The pi extension: on session start (and when the session's folder changes) it resolves the folder's layers and wires what trusted layers contribute into pi: skill and prompt folders, context
+// files and rules in the system prompt, path-scoped rules on file touches, and MCP servers. It publishes the resolution on `pi-layers:resolved` and answers `pi-layers:query`.
+
+export const RESOLVED_EVENT = "pi-layers:resolved";
+export const QUERY_EVENT = "pi-layers:query";
+const FILE_TOOLS = new Set(["read", "edit", "write"]);
+
+export interface LayersOptions {
+	/** The trust file; defaults to `<agent dir>/pi-layers.json`. */
+	trustFile?: string;
+}
+
+type Notify = (message: string, type?: "info" | "warning" | "error") => void;
+
+/** The file a read/edit/write call named, normalised as pi reads it (a leading `@` dropped, `~` expanded), else undefined. */
+function fileTarget(event: { toolName: string; input?: unknown; isError?: boolean }): string | undefined {
+	if (event.isError === true || !FILE_TOOLS.has(event.toolName)) return undefined;
+	const input = event.input as { path?: unknown; file_path?: unknown } | undefined;
+	const target = typeof input?.path === "string" ? input.path : input?.file_path;
+	if (typeof target !== "string" || !target) return undefined;
+	return expandHome(target.startsWith("@") ? target.slice(1) : target);
+}
+
+export function createLayersExtension(options: LayersOptions = {}) {
+	return function layers(pi: ExtensionAPI): void {
+		let snapshot: Snapshot | undefined;
+		let pending: ScopedRule[] = [];
+		const registered = new Set<string>();
+		const told = new Set<string>();
+
+		const tell = (notify: Notify | undefined, key: string, message: string, type: "info" | "warning") => {
+			if (told.has(key)) return;
+			told.add(key);
+			notify?.(message, type);
+		};
+
+		const syncServers = (next: Snapshot, notify: Notify | undefined) => {
+			for (const name of registered) {
+				if (next.servers.has(name)) continue;
+				try {
+					pi.unregisterMcpServer(name);
+				} catch {
+					// Already gone with the runtime.
+				}
+				registered.delete(name);
+			}
+			for (const [name, { layer, config }] of next.servers) {
+				try {
+					pi.registerMcpServer(name, config as unknown as McpServerConfig);
+					registered.add(name);
+				} catch (error) {
+					tell(notify, `mcp:${layer.root}:${name}`, `pi-layers: layer ${layer.name} could not register MCP server "${name}": ${error instanceof Error ? error.message : String(error)}`, "warning");
+				}
+			}
+		};
+
+		const refresh = (cwd: string, ctx: Pick<ExtensionContext, "isProjectTrusted"> & { ui?: { notify: Notify } }): Snapshot => {
+			const next = takeSnapshot(cwd, { trustFile: options.trustFile ?? defaultTrustFile(), appTrusted: ctx.isProjectTrusted() });
+			const notify = ctx.ui?.notify.bind(ctx.ui);
+			for (const warning of next.resolution.warnings) tell(notify, `warn:${warning.path}:${warning.message}`, `pi-layers: skipped ${warning.path}: ${warning.message}`, "warning");
+			if (next.trust.error) tell(notify, `trust:${next.trust.error}`, `pi-layers: ignored ${next.trust.file}: ${next.trust.error}`, "warning");
+			for (const layer of next.untrusted) tell(notify, `untrusted:${layer.root}`, `pi-layers: layer ${layer.name} at ${layer.root} is not trusted, so nothing of it loads; to trust it, ${trustHint(next.trust, layer.logicalRoot)}`, "warning");
+			syncServers(next, notify);
+			snapshot = next;
+			pending = next.rules.scoped;
+			pi.events.emit(RESOLVED_EVENT, view(next));
+			return next;
+		};
+
+		const current = (cwd: string, ctx: ExtensionContext): Snapshot => (snapshot && snapshot.cwd === cwd ? snapshot : refresh(cwd, ctx));
+
+		const unsubscribe = pi.events.on(QUERY_EVENT, (data) => {
+			const reply = data !== null && typeof data === "object" ? (data as { reply?: unknown }).reply : undefined;
+			if (!snapshot) return;
+			if (typeof reply === "function") reply(view(snapshot));
+			else pi.events.emit(RESOLVED_EVENT, view(snapshot));
+		});
+
+		pi.on("session_start", (_event, ctx) => {
+			refresh(ctx.cwd, ctx);
+		});
+
+		pi.on("resources_discover", (event, ctx) => {
+			const s = current(event.cwd, ctx);
+			if (s.skillPaths.length === 0 && s.promptPaths.length === 0) return undefined;
+			return { skillPaths: s.skillPaths, promptPaths: s.promptPaths };
+		});
+
+		pi.on("before_agent_start", (event, ctx) => {
+			const s = current(ctx.cwd, ctx);
+			const loaded = event.systemPromptOptions?.contextFiles ?? [];
+			const files = [...layerContextFiles(s.trusted, loaded), ...s.rules.inline.map((rule) => ({ path: rule.file, content: rule.body }))];
+			return applyToPrompt(event, { files, pointers: rulePointers(s.rules.scoped) });
+		});
+
+		// A rule body lives in the tool result that carried it; compaction and /tree can drop that result, so every scoped rule is armed again.
+		const rearm = () => {
+			pending = snapshot?.rules.scoped ?? [];
+		};
+		pi.on("session_compact", rearm);
+		pi.on("session_tree", rearm);
+
+		pi.on("tool_result", (event, ctx) => {
+			if (pending.length === 0) return undefined;
+			const target = fileTarget(event);
+			if (target === undefined) return undefined;
+			const abs = physical(resolve(ctx.cwd, target));
+			const { matched, remaining } = matchRules(pending, [...new Set([abs, logicalPath(abs)])]);
+			pending = remaining;
+			if (matched.length === 0) return undefined;
+			const added = matched.map((rule) => ({ type: "text" as const, text: `Rule ${rule.file} (${rule.label}) applies to ${target}:\n\n${rule.body}` }));
+			return { content: [...event.content, ...added] };
+		});
+
+		pi.on("session_shutdown", () => {
+			for (const name of registered) {
+				try {
+					pi.unregisterMcpServer(name);
+				} catch {
+					// The runtime is going away.
+				}
+			}
+			registered.clear();
+			unsubscribe();
+		});
+
+		pi.registerCommand("layers", {
+			description: "Show the layers of this folder, their trust, and what each contributes",
+			handler: async (_args, ctx) => {
+				const s = current(ctx.cwd, ctx);
+				ctx.ui.notify(describe(s), "info");
+			},
+		});
+	};
+}
+
+export default createLayersExtension();

@@ -1,0 +1,106 @@
+import { join } from "node:path";
+import { layerServers, resourcePaths, ruleSources } from "./context.ts";
+import type { Disk } from "./disk.ts";
+import { type Layer, type Resolution, resolveLayers } from "./resolver.ts";
+import { loadRules, type RuleSet } from "./rules.ts";
+import { isTrusted, readTrust, type TrustList } from "./trust.ts";
+
+// Everything one working folder gets from its layers, computed once per session start (or cwd change) from the resolution and the trust file, plus the views other code shows or publishes.
+
+export interface Snapshot {
+	cwd: string;
+	resolution: Resolution;
+	trust: TrustList;
+	trusted: Layer[];
+	untrusted: Layer[];
+	skillPaths: string[];
+	promptPaths: string[];
+	rules: RuleSet;
+	servers: Map<string, { layer: Layer; config: Record<string, unknown> }>;
+}
+
+export interface SnapshotOptions {
+	trustFile: string;
+	disk?: Disk;
+	/** Whether the working folder's own checkout may contribute its `.agents/rules` (pi's project trust). */
+	appTrusted: boolean;
+}
+
+export function takeSnapshot(cwd: string, options: SnapshotOptions): Snapshot {
+	const resolution = resolveLayers(cwd, options.disk ? { disk: options.disk } : {});
+	const trust = readTrust(options.trustFile, options.disk);
+	const trusted = resolution.layers.filter((layer) => isTrusted(trust, layer.root, layer.logicalRoot));
+	const untrusted = resolution.layers.filter((layer) => !trusted.includes(layer));
+	return {
+		cwd,
+		resolution,
+		trust,
+		trusted,
+		untrusted,
+		...resourcePaths(resolution, trusted),
+		rules: loadRules(ruleSources(resolution, trusted, options.appTrusted)),
+		servers: layerServers(trusted),
+	};
+}
+
+export interface LayerView {
+	name: string;
+	root: string;
+	logicalRoot: string;
+	viaLogical: boolean;
+	trusted: boolean;
+	contributes: { skills: string[]; prompts: string[]; context: string[]; rules: string[]; mcpServers: string[] };
+}
+
+/** What `pi-layers:resolved` carries and `pi-layers:query` answers: plain data, outermost layer first. */
+export interface ResolvedEvent {
+	cwd: string;
+	location: Resolution["location"];
+	layers: LayerView[];
+	warnings: Resolution["warnings"];
+	trustFile: string;
+}
+
+export function view(snapshot: Snapshot): ResolvedEvent {
+	const rules = [...snapshot.rules.inline, ...snapshot.rules.scoped];
+	const layers = snapshot.resolution.layers.map((layer): LayerView => {
+		const trusted = snapshot.trusted.includes(layer);
+		const mine = (paths: string[], declared: string[]) => (trusted ? paths.filter((path) => declared.some((entry) => join(layer.root, entry) === path)) : []);
+		return {
+			name: layer.name,
+			root: layer.root,
+			logicalRoot: layer.logicalRoot,
+			viaLogical: layer.viaLogical,
+			trusted,
+			contributes: {
+				skills: mine(snapshot.skillPaths, layer.config.skills),
+				prompts: mine(snapshot.promptPaths, layer.config.prompts),
+				context: trusted && layer.viaLogical ? layer.config.context.map((entry) => join(layer.root, entry)) : [],
+				rules: rules.filter((rule) => rule.label === `layer ${layer.name}` && rule.root === layer.root).map((rule) => rule.file),
+				mcpServers: [...snapshot.servers].filter(([, s]) => s.layer === layer).map(([name]) => name),
+			},
+		};
+	});
+	return { cwd: snapshot.cwd, location: snapshot.resolution.location, layers, warnings: snapshot.resolution.warnings, trustFile: snapshot.trust.file };
+}
+
+/** The `/layers` report. */
+export function describe(snapshot: Snapshot): string {
+	const v = view(snapshot);
+	const lines = [`pi-layers for ${v.cwd}`];
+	if (v.location.logical) lines.push(`  stands for ${v.location.logical}`);
+	if (v.layers.length === 0) lines.push("  no layers");
+	for (const layer of v.layers) {
+		lines.push(`- ${layer.name} at ${layer.root}${layer.viaLogical ? " (via logical location)" : ""}: ${layer.trusted ? "trusted" : "NOT trusted"}`);
+		const c = layer.contributes;
+		const parts: Array<[string, string[]]> = [["skills", c.skills], ["prompts", c.prompts], ["context", c.context], ["rules", c.rules], ["mcp", c.mcpServers]];
+		for (const [label, items] of parts) if (items.length) lines.push(`    ${label}: ${items.join(", ")}`);
+	}
+	const app = snapshot.resolution.app;
+	const appRules = app ? [...snapshot.rules.inline, ...snapshot.rules.scoped].filter((rule) => rule.label === `repository ${app.name}`).map((rule) => rule.file) : [];
+	if (appRules.length) lines.push(`- repository rules: ${appRules.join(", ")}`);
+	for (const warning of v.warnings) lines.push(`! ${warning.path}: ${warning.message}`);
+	if (snapshot.trust.error) lines.push(`! ${snapshot.trust.file}: ${snapshot.trust.error}`);
+	lines.push(`trust file: ${v.trustFile}`);
+	return lines.join("\n");
+}

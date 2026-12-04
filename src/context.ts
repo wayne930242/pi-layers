@@ -1,0 +1,84 @@
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { DEFAULT_RULES } from "./layer-config.ts";
+import type { Layer, Resolution } from "./resolver.ts";
+import type { RuleSource } from "./rules.ts";
+
+// What trusted layers contribute: skill and prompt folders, context files, rules folders and MCP servers, each computed from a resolution and the trust decision.
+
+export interface ContextFile {
+	path: string;
+	content: string;
+}
+
+const realOr = (path: string): string => {
+	try {
+		return realpathSync(path);
+	} catch {
+		return path;
+	}
+};
+
+const existing = (layer: Layer, paths: readonly string[]): string[] => paths.map((path) => join(layer.root, path)).filter((path) => existsSync(path));
+
+/** Folders pi already scans for this working folder: `.pi/skills` in it and `.agents/skills` from it up to its checkout root. A layer listing one of them adds nothing. */
+function nativeSkillDirs(resolution: Resolution): Set<string> {
+	const { physical, checkoutRoot } = resolution.location;
+	const dirs = new Set([join(physical, ".pi", "skills")]);
+	for (let dir = physical; ; dir = dirname(dir)) {
+		dirs.add(join(dir, ".agents", "skills"));
+		if (dir === checkoutRoot || dirname(dir) === dir) break;
+	}
+	return new Set([...dirs].map(realOr));
+}
+
+/** The skill and prompt folders of trusted layers, outer first, without folders pi already scans. */
+export function resourcePaths(resolution: Resolution, trusted: readonly Layer[]): { skillPaths: string[]; promptPaths: string[] } {
+	const native = nativeSkillDirs(resolution);
+	const skillPaths = trusted.flatMap((layer) => existing(layer, layer.config.skills)).filter((path) => !native.has(realOr(path)));
+	const promptPaths = trusted.flatMap((layer) => existing(layer, layer.config.prompts)).filter((path) => realOr(path) !== realOr(join(resolution.location.physical, ".pi", "prompts")));
+	return { skillPaths: [...new Set(skillPaths)], promptPaths: [...new Set(promptPaths)] };
+}
+
+/** The context files of trusted layers that pi has not loaded itself, each titled with its layer. */
+export function layerContextFiles(trusted: readonly Layer[], loaded: readonly ContextFile[]): ContextFile[] {
+	const have = new Set(loaded.map((file) => realOr(file.path)));
+	const out: ContextFile[] = [];
+	for (const layer of trusted) {
+		for (const path of existing(layer, layer.config.context)) {
+			const real = realOr(path);
+			if (have.has(real)) continue;
+			have.add(real);
+			let content: string;
+			try {
+				content = readFileSync(path, "utf8").trim();
+			} catch {
+				continue;
+			}
+			out.push({ path, content: `# Layer ${layer.name} instructions (${path})\n\n${content}` });
+		}
+	}
+	return out;
+}
+
+/** Where rules come from, outer first: each trusted layer, then the working folder's own checkout (its `.agents/rules`, no layer.json needed) when `appTrusted`. */
+export function ruleSources(resolution: Resolution, trusted: readonly Layer[], appTrusted: boolean): RuleSource[] {
+	const sources: RuleSource[] = trusted.map((layer) => ({ label: `layer ${layer.name}`, root: layer.root, logicalRoot: layer.logicalRoot, dirs: layer.config.rules.map((dir) => join(layer.root, dir)) }));
+	const app = resolution.app;
+	if (app && appTrusted) sources.push({ label: `repository ${app.name}`, root: app.root, logicalRoot: app.logicalRoot, dirs: DEFAULT_RULES.map((dir) => join(app.root, dir)) });
+	return sources;
+}
+
+/** The MCP servers of trusted layers, inner layers replacing outer ones of the same name. A stdio server runs in its layer root unless it names a `cwd`; a relative `cwd` is relative to the layer root. */
+export function layerServers(trusted: readonly Layer[]): Map<string, { layer: Layer; config: Record<string, unknown> }> {
+	const out = new Map<string, { layer: Layer; config: Record<string, unknown> }>();
+	for (const layer of trusted) {
+		for (const [name, server] of Object.entries(layer.config.mcpServers)) {
+			const config = { ...server };
+			if (typeof config.cwd === "string") config.cwd = isAbsolute(config.cwd) || config.cwd.startsWith("~") ? config.cwd : resolve(layer.root, config.cwd);
+			else if (typeof config.command === "string") config.cwd = layer.root;
+			out.set(name, { layer, config });
+		}
+	}
+	return out;
+}
