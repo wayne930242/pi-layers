@@ -38,8 +38,8 @@ All fields are optional.
 ```
 
 Use paths relative to the layer root in `skills`, `prompts`, `rules`, and `context`.
-Invalid JSON, wrong field types, and absolute paths in those lists reject the whole file.
-After normalization, `..` and paths starting with `../` also reject the file; in 0.1.1 the prefix check does not catch Windows `..\` paths.
+Invalid JSON, wrong field types, and paths that leave the layer root reject the whole file.
+The check is the same on every system: `\` counts as a separator, and `/x`, `C:x` and `..` paths are refused.
 Unknown top-level fields are ignored with a warning.
 
 Among trusted layers, the inner layer wins for same-name skills, prompts, and MCP servers.

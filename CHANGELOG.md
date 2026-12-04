@@ -2,6 +2,12 @@
 
 Notable changes are recorded here in [Keep a Changelog][format] style.
 
+## [Unreleased]
+
+### Fixed
+
+- Refuse `layer.json` paths that leave the layer root through `\` separators or drive forms (`..\x`, `C:x`, `\x`) on every system.
+
 ## [0.1.1] - 2026-12-04
 
 ### Changed
@@ -24,5 +30,6 @@ Notable changes are recorded here in [Keep a Changelog][format] style.
 - Expose layer lookup helpers and publish or query the running extension's resolution on pi's event bus.
 
 [format]: https://keepachangelog.com/en/1.1.0/
+[Unreleased]: https://github.com/wayne930242/pi-layers/compare/v0.1.1...HEAD
 [0.1.1]: https://github.com/wayne930242/pi-layers/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/wayne930242/pi-layers/releases/tag/v0.1.0
