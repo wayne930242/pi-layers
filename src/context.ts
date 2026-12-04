@@ -33,11 +33,15 @@ function nativeSkillDirs(resolution: Resolution): Set<string> {
 	return new Set([...dirs].map(realOr));
 }
 
-/** The skill and prompt folders of trusted layers, outer first, without folders pi already scans. */
+/**
+ * The skill and prompt folders of trusted layers, inner layer first, without folders pi already scans. pi keeps the first skill or prompt of a name it meets and reports the rest as collisions, so
+ * this order makes the inner layer win, as for MCP servers.
+ */
 export function resourcePaths(resolution: Resolution, trusted: readonly Layer[]): { skillPaths: string[]; promptPaths: string[] } {
 	const native = nativeSkillDirs(resolution);
-	const skillPaths = trusted.flatMap((layer) => existing(layer, layer.config.skills)).filter((path) => !native.has(realOr(path)));
-	const promptPaths = trusted.flatMap((layer) => existing(layer, layer.config.prompts)).filter((path) => realOr(path) !== realOr(join(resolution.location.physical, ".pi", "prompts")));
+	const innerFirst = [...trusted].reverse();
+	const skillPaths = innerFirst.flatMap((layer) => existing(layer, layer.config.skills)).filter((path) => !native.has(realOr(path)));
+	const promptPaths = innerFirst.flatMap((layer) => existing(layer, layer.config.prompts)).filter((path) => realOr(path) !== realOr(join(resolution.location.physical, ".pi", "prompts")));
 	return { skillPaths: [...new Set(skillPaths)], promptPaths: [...new Set(promptPaths)] };
 }
 
