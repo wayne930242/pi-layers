@@ -14,6 +14,12 @@ for (const entry of leaving) {
 	});
 }
 
+test("returns paths in the portable / form", () => {
+	const result = parseLayerConfig(JSON.stringify({ name: "l", rules: ["a\\b", "./c//d/"] }), "/root/l");
+	assert.ok(!("error" in result));
+	assert.deepEqual(result.config.rules, ["a/b", "c/d/"]);
+});
+
 for (const entry of ["skills", "a/../b", "a\\b", "./x", "..x", "x..", ".agents/rules"]) {
 	test(`accepts ${JSON.stringify(entry)}`, () => {
 		const result = parseLayerConfig(JSON.stringify({ name: "l", rules: [entry] }), "/root/l");

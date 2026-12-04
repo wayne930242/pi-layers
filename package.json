@@ -1,6 +1,6 @@
 {
   "name": "pi-layers",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Directory layers for pi: an umbrella folder's skills, prompts, instructions, path-scoped rules and MCP servers reach every session inside it, including git submodules and linked worktrees that live elsewhere",
   "type": "module",
   "license": "MIT",

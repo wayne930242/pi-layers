@@ -1,4 +1,4 @@
-import { basename, normalize, posix } from "node:path";
+import { basename, posix } from "node:path";
 
 // The `.pi/layer.json` format. Every field is optional; paths are relative to the layer root and stay inside it. A file that breaks the format is refused whole, with the reason. An unknown top-level
 // field is ignored with a warning, so a file written for a newer version still loads.
@@ -24,12 +24,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function paths(field: string, value: unknown): string[] {
 	if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string" || !entry.trim())) throw new Error(`"${field}" has to be a list of relative paths`);
 	return value.map((entry: string) => {
-		const clean = normalize(entry.trim());
-		// Checked in a platform-neutral form, so a file is judged the same on every system: `\` counts as a separator and drive forms count as absolute.
+		// Checked and returned in a platform-neutral form, so a file means the same on every system: `\` counts as a separator and drive forms count as absolute.
 		const portable = posix.normalize(entry.trim().replaceAll("\\", "/"));
 		const leaves = portable.startsWith("/") || /^[A-Za-z]:/.test(portable) || portable === ".." || portable.startsWith("../");
 		if (leaves) throw new Error(`"${field}" entry "${entry}" leaves the layer root`);
-		return clean;
+		return portable;
 	});
 }
 

@@ -43,7 +43,7 @@ The check is the same on every system: `\` counts as a separator, and `/x`, `C:x
 Unknown top-level fields are ignored with a warning.
 
 Among trusted layers, the inner layer wins for same-name skills, prompts, and MCP servers.
-Skills from pi's own user or project folders take precedence over layer skills.
+Skills from pi's own user or project folders take precedence over layer skills, and a same-name server in `mcp.json` takes precedence over a layer's server.
 A command-based MCP server runs from its layer root unless it sets `cwd`; a relative `cwd` is resolved from that root.
 
 ## Trust a layer
