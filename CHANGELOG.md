@@ -1,0 +1,28 @@
+# Changelog
+
+Notable changes are recorded here in [Keep a Changelog][format] style.
+
+## [0.1.1] - 2026-12-04
+
+### Changed
+
+- Stop each layer search at the user's home folder, inclusive, when the search starts inside home.
+  Searches starting outside home still reach the drive or filesystem root.
+
+### Fixed
+
+- Give inner layers precedence over outer layers for skills and prompts with the same name.
+
+## [0.1.0] - 2026-12-04
+
+### Added
+
+- Discover directory layers across Git submodules and linked worktrees, including nested checkouts.
+- Load skills, prompt templates, instructions, and MCP servers from trusted layers.
+- Load path-scoped Markdown rules from layers and use pi's project trust for the checkout's own rules.
+- Show resolved layers, contributions, warnings, and trust with `/layers`.
+- Expose layer lookup helpers and publish or query the running extension's resolution on pi's event bus.
+
+[format]: https://keepachangelog.com/en/1.1.0/
+[0.1.1]: https://github.com/wayne930242/pi-layers/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/wayne930242/pi-layers/releases/tag/v0.1.0
