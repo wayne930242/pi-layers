@@ -100,7 +100,7 @@ Use the service's error type for every thrown error.
 - Whole-line HTML comments are dropped from rule text, except inside fenced code.
 - Rules apply outer layer first, then the working folder's own repository.
 
-The working folder's own repository counts as an implicit layer for rules: its `.agents/rules` loads without a `layer.json`, so per-repository rules need no configuration. In a linked worktree, the worktree's copy is read. These rules are the repository's own files, so they follow pi's project trust (`ctx.isProjectTrusted()`) rather than `pi-layers.json`.
+The working folder's own repository counts as an implicit layer for rules: its `.agents/rules` loads without a `layer.json`, so per-repository rules need no configuration. In a linked worktree, the worktree's copy is read. These rules are the repository's own files, so they follow pi's project trust (`ctx.isProjectTrusted()`) rather than `pi-layers.json`. When the checkout root is itself a layer that is not trusted, its rules stay out too.
 
 ## `/layers`
 

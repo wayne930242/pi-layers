@@ -49,6 +49,15 @@ describe("contributions of a trusted layer", () => {
 });
 
 describe("trust", () => {
+	test("6. an untrusted layer at the checkout root does not load its rules as repository rules", async () => {
+		const h = harness(fx.umbrella, { trustFile: fx.untrusted });
+		await h.start();
+		const { systemPrompt, append } = await h.prompt();
+		assert.doesNotMatch(systemPrompt, /Outer umbrella rule/);
+		assert.doesNotMatch(append, /svc-scope\.md/);
+		assert.deepEqual(await h.read(join(fx.umbrella, "apps", "svc", "src", "main.ts")), []);
+	});
+
 	test("6. an untrusted umbrella loads nothing and says so once", async () => {
 		const h = harness(join(fx.submodule, "src"), { trustFile: fx.untrusted });
 		await h.start();

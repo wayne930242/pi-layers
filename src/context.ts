@@ -59,11 +59,13 @@ export function layerContextFiles(trusted: readonly Layer[], loaded: readonly Co
 	return out;
 }
 
-/** Where rules come from, outer first: each trusted layer, then the working folder's own checkout (its `.agents/rules`, no layer.json needed) when `appTrusted`. */
+/** Where rules come from, outer first: each trusted layer, then the working folder's own checkout (its `.agents/rules`, no layer.json needed) when `appTrusted` and the checkout root is not an untrusted layer. */
 export function ruleSources(resolution: Resolution, trusted: readonly Layer[], appTrusted: boolean): RuleSource[] {
 	const sources: RuleSource[] = trusted.map((layer) => ({ label: `layer ${layer.name}`, root: layer.root, logicalRoot: layer.logicalRoot, dirs: layer.config.rules.map((dir) => join(layer.root, dir)) }));
 	const app = resolution.app;
-	if (app && appTrusted) sources.push({ label: `repository ${app.name}`, root: app.root, logicalRoot: app.logicalRoot, dirs: DEFAULT_RULES.map((dir) => join(app.root, dir)) });
+	// A checkout root that is itself an untrusted layer contributes nothing: its rules folder is the layer's, and the untrusted notice says nothing of it loads.
+	const untrustedRoot = app !== undefined && resolution.layers.some((layer) => layer.root === app.root && !trusted.includes(layer));
+	if (app && appTrusted && !untrustedRoot) sources.push({ label: `repository ${app.name}`, root: app.root, logicalRoot: app.logicalRoot, dirs: DEFAULT_RULES.map((dir) => join(app.root, dir)) });
 	return sources;
 }
 
