@@ -104,9 +104,10 @@ function compute(cwd: string, real: string, disk: Disk): Resolution {
 		const logicalRoot = placeOf(dir, disk).logical;
 		const parsed = text === undefined ? { error: "unreadable" } : parseLayerConfig(text, logicalRoot);
 		if ("error" in parsed) {
-			warnings.push({ path: file, message: parsed.error });
+			warnings.push({ path: file, message: `layer skipped: ${parsed.error}` });
 			continue;
 		}
+		for (const message of parsed.warnings) warnings.push({ path: file, message });
 		layers.push({ name: parsed.config.name, root: dir, logicalRoot, config: parsed.config, viaLogical: !under(real, dir) });
 	}
 	const app = place.root && place.repo ? { name: basename(place.repo), root: place.root, logicalRoot: place.repo } : undefined;

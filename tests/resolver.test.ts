@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, mock, test } from "node:test";
 import { inLayer, resolveLayers } from "../src/api.ts";
@@ -65,6 +67,46 @@ describe("resolveLayers", () => {
 		assert.equal(res.warnings.length, 1);
 		assert.equal(res.warnings[0]?.path, join(fx.broken, ".pi", "layer.json"));
 	});
+});
+
+describe("layer.json fields", () => {
+	const layerAt = (config: unknown) => {
+		const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-layers-cfg-")));
+		mkdirSync(join(root, ".pi"));
+		writeFileSync(join(root, ".pi", "layer.json"), JSON.stringify(config));
+		return root;
+	};
+
+	test("an unknown top-level field is ignored with one warning naming it", () => {
+		const root = layerAt({ name: "fwd", skills: ["skills"], futureField: true });
+		try {
+			const res = resolveLayers(root);
+			assert.deepEqual(res.layers.map((l) => [l.name, l.config.skills]), [["fwd", ["skills"]]]);
+			assert.equal(res.warnings.length, 1);
+			assert.equal(res.warnings[0]?.path, join(root, ".pi", "layer.json"));
+			assert.match(res.warnings[0]?.message ?? "", /"futureField"/);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	for (const [label, config, reason] of [
+		["a wrong type", { name: "bad", skills: "skills" }, /"skills"/],
+		["an absolute path", { name: "bad", prompts: ["/etc"] }, /leaves the layer root/],
+		["a .. path", { name: "bad", rules: ["../outside"] }, /leaves the layer root/],
+	] as const) {
+		test(`${label} rejects the file`, () => {
+			const root = layerAt(config);
+			try {
+				const res = resolveLayers(root);
+				assert.deepEqual(res.layers, []);
+				assert.equal(res.warnings.length, 1);
+				assert.match(res.warnings[0]?.message ?? "", reason);
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
+		});
+	}
 });
 
 describe("caching", () => {

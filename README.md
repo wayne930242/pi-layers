@@ -49,7 +49,7 @@ Every field is optional. Paths are relative to the layer root and may not leave 
 | `context` | `["AGENTS.md"]` | Instruction files added to the system prompt when pi has not loaded them itself |
 | `mcpServers` | none | Servers in the shape of an `mcpServers` entry in pi's `mcp.json` |
 
-A file that is not valid JSON, has an unknown field, or has a field of the wrong type is skipped as a whole, and pi shows a warning that names it.
+A file that is not valid JSON, has a field of the wrong type, or has a path that is absolute or leaves the layer root is skipped as a whole, and pi shows a warning that names it. An unknown top-level field is ignored with a warning that names the field, so a `layer.json` written for a newer pi-layers still loads.
 
 ## Trust
 

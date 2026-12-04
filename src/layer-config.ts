@@ -1,6 +1,7 @@
 import { basename, isAbsolute, normalize } from "node:path";
 
-// The `.pi/layer.json` format. Every field is optional; paths are relative to the layer root and stay inside it. A file that breaks the format is refused whole, with the reason.
+// The `.pi/layer.json` format. Every field is optional; paths are relative to the layer root and stay inside it. A file that breaks the format is refused whole, with the reason. An unknown top-level
+// field is ignored with a warning, so a file written for a newer version still loads.
 
 export interface LayerConfig {
 	name: string;
@@ -30,7 +31,7 @@ function paths(field: string, value: unknown): string[] {
 }
 
 /** The parsed config of the layer at `root`, or the reason the text is refused. */
-export function parseLayerConfig(text: string, root: string): { config: LayerConfig } | { error: string } {
+export function parseLayerConfig(text: string, root: string): { config: LayerConfig; warnings: string[] } | { error: string } {
 	let raw: unknown;
 	try {
 		raw = JSON.parse(text);
@@ -40,7 +41,7 @@ export function parseLayerConfig(text: string, root: string): { config: LayerCon
 	if (!isRecord(raw)) return { error: "the file has to hold a JSON object" };
 	try {
 		const unknown = Object.keys(raw).filter((key) => !KNOWN.has(key));
-		if (unknown.length) throw new Error(`unknown field ${unknown.map((key) => `"${key}"`).join(", ")}`);
+		const warnings = unknown.length ? [`ignored unknown field ${unknown.map((key) => `"${key}"`).join(", ")}`] : [];
 		if (raw.name !== undefined && (typeof raw.name !== "string" || !/^[\w.-]{1,64}$/.test(raw.name))) throw new Error('"name" has to be 1 to 64 letters, digits, ".", "_" or "-"');
 		const servers = raw.mcpServers ?? {};
 		if (!isRecord(servers) || Object.values(servers).some((server) => !isRecord(server))) throw new Error('"mcpServers" has to map server names to objects');
@@ -53,6 +54,7 @@ export function parseLayerConfig(text: string, root: string): { config: LayerCon
 				context: raw.context === undefined ? DEFAULT_CONTEXT : paths("context", raw.context),
 				mcpServers: servers as Record<string, Record<string, unknown>>,
 			},
+			warnings,
 		};
 	} catch (error) {
 		return { error: error instanceof Error ? error.message : String(error) };
