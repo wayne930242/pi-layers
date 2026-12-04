@@ -1,10 +1,11 @@
+import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { logicalOf, placeOf, standingChain, type Checkout } from "./checkout.ts";
 import { ancestors, type Disk, physical, realDisk, recordingDisk, type Seen, unchanged, under } from "./disk.ts";
 import { type LayerConfig, parseLayerConfig } from "./layer-config.ts";
 
 // Which layers a working folder is in. A layer is a folder holding `.pi/layer.json`. Candidates are the folder's physical ancestors and, for a linked worktree, the ancestors of the path it stands for
-// above its own repository, so a worktree that lives elsewhere still sees the umbrella it belongs to. Inside the checkout's own repository the worktree's files are used, never the main checkout's.
+// above its own repository, so a worktree that lives elsewhere still sees the umbrella it belongs to. A chain that starts inside the user's home folder stops at home. Inside the checkout's own repository the worktree's files are used, never the main checkout's.
 // Pure (reads only), and cached by the stamps of every file it looked at.
 
 export const LAYER_FILE = join(".pi", "layer.json");
@@ -55,6 +56,8 @@ export interface Resolution {
 
 export interface ResolveOptions {
 	disk?: Disk;
+	/** The user's home folder, default `os.homedir()`. For a folder inside it, home is the last folder searched for layers, on the physical and the logical chain alike. */
+	home?: string;
 }
 
 interface Cached {
@@ -69,13 +72,15 @@ export function resolveLayers(cwd: string, options: ResolveOptions = {}): Resolu
 	const base = options.disk ?? realDisk;
 	const key = base.cacheKey ?? base;
 	const real = physical(cwd);
+	const home = physical(options.home ?? homedir());
+	const entry = `${home}\0${real}`;
 	let cache = caches.get(key);
-	const hit = cache?.get(real);
+	const hit = cache?.get(entry);
 	if (hit && unchanged(hit.seen, base)) return hit.result;
 	const { disk, seen } = recordingDisk(base);
-	const result = compute(cwd, real, disk);
+	const result = compute(cwd, real, disk, home);
 	if (!cache) caches.set(key, (cache = new Map()));
-	cache.set(real, { seen, result });
+	cache.set(entry, { seen, result });
 	return result;
 }
 
@@ -84,7 +89,7 @@ export function logicalPath(path: string, disk: Disk = realDisk): string {
 	return logicalOf(physical(path), disk);
 }
 
-function compute(cwd: string, real: string, disk: Disk): Resolution {
+function compute(cwd: string, real: string, disk: Disk, home: string): Resolution {
 	const place = placeOf(real, disk);
 	const logical = logicalOf(real, disk);
 	const location: Location = {
@@ -94,7 +99,7 @@ function compute(cwd: string, real: string, disk: Disk): Resolution {
 		...(place.root ? { checkoutRoot: place.root, repoRoot: place.repo } : {}),
 		...(logical !== real ? { logical } : {}),
 	};
-	const candidates = ordered(ancestors(real), standingChain(real, disk));
+	const candidates = ordered(ancestors(real, home), standingChain(real, disk, home));
 	const layers: Layer[] = [];
 	const warnings: LayerWarning[] = [];
 	for (const dir of candidates) {

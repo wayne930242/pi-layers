@@ -1,8 +1,11 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import nodePath, { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 // The few facts resolution needs from the disk, injected so a test can count them. `stamp` (mtime and size) lets a cached answer be checked with stat calls only.
+
+/** A path flavour: `node:path` itself, or its `posix` or `win32` variant. */
+export type PathFlavour = typeof nodePath;
 
 export interface Disk {
 	kind(path: string): "file" | "dir" | undefined;
@@ -96,13 +99,33 @@ export function under(path: string, root: string): boolean {
 	return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
-/** `path` and every folder above it, outermost first. */
-export function ancestors(path: string): string[] {
+/** A path as the platform compares it: on Windows letter case (drive letter included) and `\` versus `/` do not matter; elsewhere the text is exact. Trailing separators are dropped. */
+function comparable(path: string, p: PathFlavour): string {
+	let out = p.normalize(path);
+	const root = p.parse(out).root;
+	while (out.length > root.length && /[\\/]$/.test(out)) out = out.slice(0, -1);
+	return p.sep === "\\" ? out.toLowerCase() : out;
+}
+
+/** Whether two paths name the same folder, compared as the platform compares paths. */
+export const samePath = (a: string, b: string, p: PathFlavour = nodePath): boolean => comparable(a, p) === comparable(b, p);
+
+/**
+ * `path` and every folder above it, outermost first. When `home` is given and `path` is at or below it, the walk stops at `home`: nothing above the user's home folder is looked at. A path outside
+ * `home` (another drive, `/srv`, `/tmp`) walks up to its drive or filesystem root. `p` is the path flavour, so Windows paths can be checked anywhere.
+ */
+export function ancestors(path: string, home?: string, p: PathFlavour = nodePath): string[] {
 	const out: string[] = [];
-	for (let dir = path; ; dir = dirname(dir)) {
+	for (let dir = path; ; dir = p.dirname(dir)) {
 		out.push(dir);
-		if (dirname(dir) === dir) return out.reverse();
+		if (p.dirname(dir) === dir) break;
 	}
+	if (home !== undefined) {
+		const stop = comparable(home, p);
+		const at = out.findIndex((dir) => comparable(dir, p) === stop);
+		if (at >= 0) out.length = at + 1;
+	}
+	return out.reverse();
 }
 
 export const expandHome = (path: string): string => (path === "~" ? homedir() : path.startsWith("~/") ? join(homedir(), path.slice(2)) : path);

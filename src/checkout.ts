@@ -1,5 +1,5 @@
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { ancestors, type Disk, physical, under } from "./disk.ts";
+import { ancestors, type Disk, physical, samePath, under } from "./disk.ts";
 import { localConfig } from "./gitconfig.ts";
 
 // Which git checkout a folder belongs to, and the path it stands for inside its superproject. A linked worktree has a `.git` file pointing at `<repo>/.git/worktrees/<name>`, a main checkout a `.git`
@@ -113,13 +113,15 @@ export function logicalOf(path: string, disk: Disk, depth = 0): string {
 
 /**
  * The folders at and above `path` where layers are looked for, outermost first: inside each checkout its own physical folders (a worktree's files, never the main checkout's), and above it the
- * folders around the checkout it stands for, repeated through every enclosing checkout.
+ * folders around the checkout it stands for, repeated through every enclosing checkout. Each step stops at `home` when its folder is inside it (see `ancestors`).
  */
-export function standingChain(path: string, disk: Disk, depth = 0): string[] {
+export function standingChain(path: string, disk: Disk, home?: string, depth = 0): string[] {
 	const place = placeOf(path, disk);
-	if (!place.root || !place.repo || depth >= MAX_DEPTH) return ancestors(path);
+	if (!place.root || !place.repo || depth >= MAX_DEPTH) return ancestors(path, home);
 	const root = place.root;
-	const inside = ancestors(path).filter((dir) => under(dir, root));
+	const inside = ancestors(path, home).filter((dir) => under(dir, root));
 	const parent = dirname(place.repo);
-	return [...(parent === place.repo ? [] : standingChain(parent, disk, depth + 1)), ...inside];
+	// A step that already reached home goes no higher.
+	const stopped = home !== undefined && inside[0] !== undefined && samePath(inside[0], home);
+	return [...(parent === place.repo || stopped ? [] : standingChain(parent, disk, home, depth + 1)), ...inside];
 }

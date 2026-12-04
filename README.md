@@ -68,6 +68,8 @@ For a working folder, pi-layers looks for `.pi/layer.json` in:
 1. every ancestor of the folder, with symlinks resolved;
 2. when the folder is in a linked worktree, the ancestors of the path the worktree stands for, but only those above the worktree's own repository. A worktree of the submodule `~/work/acme/apps/svc` that lives at `~/worktrees/svc/feature` stands for `~/work/acme/apps/svc`, so it finds the layer at `~/work/acme`. A worktree of `~/work/acme` itself stands for `~/work/acme` and uses its own committed copy of the layer. The walk repeats through every enclosing checkout: a submodule of a superproject worktree that lives outside `~/work`, and any worktree of that submodule, still reach layers above `~/work/acme`, while the superproject's layer is read from the superproject worktree's own copy.
 
+Both walks stop at your home folder (`os.homedir()`): for a folder inside it, home is the last folder checked, so a stray `.pi/layer.json` above home never applies. A folder outside home (another drive, `/srv`, `/tmp`) is walked up to its drive or filesystem root as before, so layouts such as `/srv/work/<umbrella>` keep working. The stop applies to each chain on its own: a worktree in `/tmp` of a repository inside home walks its own folders up to `/`, and the folders it stands for up to home. On Windows the comparison ignores letter case (drive letter included) and treats `\` and `/` alike, so `C:\Users\me` and `c:/users/me` are the same folder; elsewhere it is exact. `resolveLayers(cwd, { home })` takes another home folder.
+
 Inside the worktree's own repository the worktree's files are always used. The main checkout may be on another branch, so its copy is never read.
 
 The git layout is read straight from disk: the `.git` file, the worktree's admin folder and its back-pointer (the shared git folder is taken as the folder two levels above `.git/worktrees/<id>`, not from `commondir`), `core.worktree` in the module's config, and the claimed repository's own `.git`, which has to point at the same git folder before a worktree counts as standing for it. This also covers a superproject that is itself a linked worktree (`.git/worktrees/<id>/modules/...`). `git` is never started. Results are cached and checked against every path they looked at (existence and type, or mtime and size for files that were read), so a repeated lookup costs a few `stat` calls.
@@ -116,7 +118,7 @@ if (inLayer("acme", ctx.cwd)) {
 }
 ```
 
-- `resolveLayers(cwd)` returns `{ location, layers, app, warnings }`, outermost layer first. It reads the disk only and ignores trust.
+- `resolveLayers(cwd, { home? })` returns `{ location, layers, app, warnings }`, outermost layer first. It reads the disk only and ignores trust. `home` defaults to `os.homedir()` (see How layers are found).
 - `inLayer(name, cwd?)` is true when `cwd` (default: the process's) is inside a trusted layer of that name. It computes from disk on each call, so it does not depend on extension load order or on the pi-layers extension running.
 
 The running extension also publishes the resolution on pi's event bus:
