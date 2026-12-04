@@ -1,0 +1,60 @@
+import { basename, isAbsolute, normalize } from "node:path";
+
+// The `.pi/layer.json` format. Every field is optional; paths are relative to the layer root and stay inside it. A file that breaks the format is refused whole, with the reason.
+
+export interface LayerConfig {
+	name: string;
+	skills: string[];
+	prompts: string[];
+	rules: string[];
+	context: string[];
+	mcpServers: Record<string, Record<string, unknown>>;
+}
+
+export const DEFAULT_RULES = [".agents/rules"];
+export const DEFAULT_CONTEXT = ["AGENTS.md"];
+const PATH_FIELDS = ["skills", "prompts", "rules", "context"] as const;
+const KNOWN = new Set<string>(["name", ...PATH_FIELDS, "mcpServers", "$schema"]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function paths(field: string, value: unknown): string[] {
+	if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string" || !entry.trim())) throw new Error(`"${field}" has to be a list of relative paths`);
+	return value.map((entry: string) => {
+		const clean = normalize(entry.trim());
+		if (isAbsolute(clean) || clean === ".." || clean.startsWith("../")) throw new Error(`"${field}" entry "${entry}" leaves the layer root`);
+		return clean;
+	});
+}
+
+/** The parsed config of the layer at `root`, or the reason the text is refused. */
+export function parseLayerConfig(text: string, root: string): { config: LayerConfig } | { error: string } {
+	let raw: unknown;
+	try {
+		raw = JSON.parse(text);
+	} catch (error) {
+		return { error: `invalid JSON: ${error instanceof Error ? error.message : String(error)}` };
+	}
+	if (!isRecord(raw)) return { error: "the file has to hold a JSON object" };
+	try {
+		const unknown = Object.keys(raw).filter((key) => !KNOWN.has(key));
+		if (unknown.length) throw new Error(`unknown field ${unknown.map((key) => `"${key}"`).join(", ")}`);
+		if (raw.name !== undefined && (typeof raw.name !== "string" || !/^[\w.-]{1,64}$/.test(raw.name))) throw new Error('"name" has to be 1 to 64 letters, digits, ".", "_" or "-"');
+		const servers = raw.mcpServers ?? {};
+		if (!isRecord(servers) || Object.values(servers).some((server) => !isRecord(server))) throw new Error('"mcpServers" has to map server names to objects');
+		return {
+			config: {
+				name: typeof raw.name === "string" ? raw.name : basename(root),
+				skills: raw.skills === undefined ? [] : paths("skills", raw.skills),
+				prompts: raw.prompts === undefined ? [] : paths("prompts", raw.prompts),
+				rules: raw.rules === undefined ? DEFAULT_RULES : paths("rules", raw.rules),
+				context: raw.context === undefined ? DEFAULT_CONTEXT : paths("context", raw.context),
+				mcpServers: servers as Record<string, Record<string, unknown>>,
+			},
+		};
+	} catch (error) {
+		return { error: error instanceof Error ? error.message : String(error) };
+	}
+}

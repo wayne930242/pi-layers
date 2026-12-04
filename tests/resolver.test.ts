@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { join } from "node:path";
+import { after, before, describe, mock, test } from "node:test";
+import { inLayer, resolveLayers } from "../src/api.ts";
+import { realDisk, type Disk } from "../src/disk.ts";
+import { buildFixture, type Fixture } from "./fixture.ts";
+
+let fx: Fixture;
+before(() => {
+	fx = buildFixture();
+});
+after(() => fx.cleanup());
+
+const names = (cwd: string) => resolveLayers(cwd).layers.map((layer) => layer.name);
+
+describe("resolveLayers", () => {
+	test("1. an unrelated project has no layers", () => {
+		assert.deepEqual(names(fx.unrelated), []);
+		assert.equal(inLayer("acme", fx.unrelated, { trustFile: fx.trusted }), false);
+	});
+
+	test("2. the umbrella root and a plain subfolder are in the umbrella layer", () => {
+		for (const cwd of [fx.umbrella, join(fx.umbrella, "docs")]) {
+			const res = resolveLayers(cwd);
+			assert.deepEqual(res.layers.map((l) => [l.name, l.root, l.viaLogical]), [["acme", fx.umbrella, false]], cwd);
+			assert.equal(inLayer("acme", cwd, { trustFile: fx.trusted }), true);
+		}
+	});
+
+	test("3. a submodule checkout inside the umbrella reaches the layer physically", () => {
+		const res = resolveLayers(join(fx.submodule, "src"));
+		assert.equal(res.location.kind, "submodule");
+		assert.deepEqual(res.layers.map((l) => [l.name, l.viaLogical]), [["acme", false]]);
+		assert.equal(res.app?.root, fx.submodule);
+	});
+
+	test("4. a linked worktree of the submodule outside the tree reaches the layer through its logical location", () => {
+		const res = resolveLayers(join(fx.submoduleWorktree, "src"));
+		assert.equal(res.location.kind, "linked");
+		assert.equal(res.location.repoRoot, fx.submodule);
+		assert.equal(res.location.logical, join(fx.submodule, "src"));
+		assert.deepEqual(res.layers.map((l) => [l.name, l.root, l.viaLogical]), [["acme", fx.umbrella, true]]);
+		// The worktree's own repository is read from the worktree, never from the main checkout.
+		assert.equal(res.app?.root, fx.submoduleWorktree);
+		assert.equal(res.app?.logicalRoot, fx.submodule);
+		assert.equal(inLayer("acme", fx.submoduleWorktree, { trustFile: fx.trusted }), true);
+	});
+
+	test("5. a linked worktree of the umbrella itself is in the umbrella layer", () => {
+		const res = resolveLayers(fx.umbrellaWorktree);
+		assert.deepEqual(res.layers.map((l) => [l.name, l.root, l.logicalRoot, l.viaLogical]), [["acme", fx.umbrellaWorktree, fx.umbrella, false]]);
+		assert.equal(inLayer("acme", fx.umbrellaWorktree, { trustFile: fx.trusted }), true);
+	});
+
+	test("6. an untrusted umbrella still resolves but inLayer says no", () => {
+		assert.deepEqual(names(fx.umbrella), ["acme"]);
+		assert.equal(inLayer("acme", fx.umbrella, { trustFile: fx.untrusted }), false);
+	});
+
+	test("8. an invalid layer.json is skipped with a warning", () => {
+		const res = resolveLayers(join(fx.broken, "sub"));
+		assert.deepEqual(res.layers, []);
+		assert.equal(res.warnings.length, 1);
+		assert.equal(res.warnings[0]?.path, join(fx.broken, ".pi", "layer.json"));
+	});
+});
+
+describe("caching", () => {
+	test("a cached path resolves with no git spawn and no file reads", () => {
+		const cwd = join(fx.submoduleWorktree, "src");
+		let reads = 0;
+		const counting: Disk = { ...realDisk, read: (path) => (reads++, realDisk.read(path)) };
+		const first = resolveLayers(cwd, { disk: counting });
+		assert.ok(reads > 0);
+		const spawned: string[] = [];
+		const restore = (["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"] as const).map((name) =>
+			mock.method(childProcess, name, (...args: unknown[]) => {
+				spawned.push(`${name} ${String(args[0])}`);
+				throw new Error("spawned");
+			}),
+		);
+		syncBuiltinESMExports();
+		try {
+			reads = 0;
+			const second = resolveLayers(cwd, { disk: counting });
+			assert.equal(second, first);
+			assert.equal(reads, 0);
+			assert.deepEqual(spawned, []);
+		} finally {
+			for (const m of restore) m.mock.restore();
+			syncBuiltinESMExports();
+		}
+	});
+});
