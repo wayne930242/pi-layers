@@ -70,7 +70,7 @@ For a working folder, pi-layers looks for `.pi/layer.json` in:
 
 Inside the worktree's own repository the worktree's files are always used. The main checkout may be on another branch, so its copy is never read.
 
-The git layout is read straight from disk: the `.git` file, `commondir`, the worktree back-pointer, and `core.worktree` in the module's config. This also covers a superproject that is itself a linked worktree (`.git/worktrees/<id>/modules/...`). `git` is never started. Results are cached and checked against the mtime and size of every file they were read from, so a repeated lookup costs a few `stat` calls.
+The git layout is read straight from disk: the `.git` file, the worktree's admin folder and its back-pointer (the shared git folder is taken as the folder two levels above `.git/worktrees/<id>`, not from `commondir`), `core.worktree` in the module's config, and the claimed repository's own `.git`, which has to point at the same git folder before a worktree counts as standing for it. This also covers a superproject that is itself a linked worktree (`.git/worktrees/<id>/modules/...`). `git` is never started. Results are cached and checked against every path they looked at (existence and type, or mtime and size for files that were read), so a repeated lookup costs a few `stat` calls.
 
 Layers are ordered outermost first. With two chains (where the worktree lives and where it belongs), the order is: folders both chains share, folders above the worktree, folders of the umbrella it belongs to, then the worktree itself.
 
