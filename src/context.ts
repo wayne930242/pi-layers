@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { realDisk } from "./disk.ts";
 import { DEFAULT_RULES } from "./layer-config.ts";
 import type { Layer, Resolution } from "./resolver.ts";
 import type { RuleSource } from "./rules.ts";
@@ -49,12 +50,9 @@ export function layerContextFiles(trusted: readonly Layer[], loaded: readonly Co
 			const real = realOr(path);
 			if (have.has(real)) continue;
 			have.add(real);
-			let content: string;
-			try {
-				content = readFileSync(path, "utf8").trim();
-			} catch {
-				continue;
-			}
+			const text = realDisk.read(path);
+			if (text === undefined) continue;
+			const content = text.trim();
 			out.push({ path, content: `# Layer ${layer.name} instructions (${path})\n\n${content}` });
 		}
 	}

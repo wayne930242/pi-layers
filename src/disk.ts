@@ -13,16 +13,18 @@ export interface Disk {
 }
 
 export const realDisk: Disk = {
+	// Only a regular file is a file: a FIFO, socket or device where a file is expected would block a synchronous read.
 	kind: (path) => {
 		try {
-			return statSync(path).isDirectory() ? "dir" : "file";
+			const s = statSync(path);
+			return s.isDirectory() ? "dir" : s.isFile() ? "file" : undefined;
 		} catch {
 			return undefined;
 		}
 	},
 	read: (path) => {
 		try {
-			return readFileSync(path, "utf8");
+			return statSync(path).isFile() ? readFileSync(path, "utf8") : undefined;
 		} catch {
 			return undefined;
 		}
