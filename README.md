@@ -81,6 +81,8 @@ If the checkout root is itself an untrusted layer, those rules do not load throu
 
 Run `/layers` to see which layers were found, whether they are trusted, what they contribute, any configuration warnings, and the trust file in use.
 
+When a trusted layer lists a `skills`, `prompts`, `rules` or `context` path that does not exist, such as an uninitialized submodule, pi-layers warns once at startup and shows the path as `missing` in `/layers` and in the resolved event; defaults the layer did not list are not checked.
+
 ## Extension API
 
 `inLayer(name, cwd?)` checks for a trusted layer and defaults to the process's working directory.

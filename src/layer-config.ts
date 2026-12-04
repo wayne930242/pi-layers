@@ -10,11 +10,15 @@ export interface LayerConfig {
 	rules: string[];
 	context: string[];
 	mcpServers: Record<string, Record<string, unknown>>;
+	/** The path fields the file sets itself, as opposed to defaults. */
+	declared: PathField[];
 }
+
+export type PathField = (typeof PATH_FIELDS)[number];
 
 export const DEFAULT_RULES = [".agents/rules"];
 export const DEFAULT_CONTEXT = ["AGENTS.md"];
-const PATH_FIELDS = ["skills", "prompts", "rules", "context"] as const;
+const PATH_FIELDS = ["skills", "prompts", "rules", "context"] as const satisfies readonly (keyof LayerConfig)[];
 const KNOWN = new Set<string>(["name", ...PATH_FIELDS, "mcpServers", "$schema"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -55,6 +59,7 @@ export function parseLayerConfig(text: string, root: string): { config: LayerCon
 				rules: raw.rules === undefined ? DEFAULT_RULES : paths("rules", raw.rules),
 				context: raw.context === undefined ? DEFAULT_CONTEXT : paths("context", raw.context),
 				mcpServers: servers as Record<string, Record<string, unknown>>,
+				declared: PATH_FIELDS.filter((field) => raw[field] !== undefined),
 			},
 			warnings,
 		};

@@ -73,6 +73,7 @@ export function createLayersExtension(options: LayersOptions = {}) {
 			const notify = ctx.ui?.notify.bind(ctx.ui);
 			for (const warning of next.resolution.warnings) tell(notify, `warn:${warning.path}:${warning.message}`, `pi-layers: ${warning.path}: ${warning.message}`, "warning");
 			if (next.trust.error) tell(notify, `trust:${next.trust.error}`, `pi-layers: ignored ${next.trust.file}: ${next.trust.error}`, "warning");
+			for (const [layer, paths] of next.missing) tell(notify, `missing:${layer.root}:${paths.join("\0")}`, `pi-layers: layer ${layer.name} at ${layer.root} lists paths that do not exist, so they load nothing: ${paths.join(", ")}`, "warning");
 			for (const layer of next.untrusted) tell(notify, `untrusted:${layer.root}`, `pi-layers: layer ${layer.name} at ${layer.root} is not trusted, so nothing of it loads; to trust it, ${trustHint(next.trust, layer.logicalRoot)}`, "warning");
 			syncServers(next, notify);
 			if (snapshot?.cwd !== cwd) loaded = undefined;

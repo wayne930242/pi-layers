@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { type ContextFile, layerContextFiles, layerServers, nativeContextFiles, resourcePaths, ruleSources } from "./context.ts";
+import { type ContextFile, layerContextFiles, layerServers, missingPaths, nativeContextFiles, resourcePaths, ruleSources } from "./context.ts";
 import type { Disk } from "./disk.ts";
 import { type Layer, type Resolution, resolveLayers } from "./resolver.ts";
 import { loadRules, type RuleSet } from "./rules.ts";
@@ -17,6 +17,8 @@ export interface Snapshot {
 	promptPaths: string[];
 	rules: RuleSet;
 	servers: Map<string, { layer: Layer; config: Record<string, unknown> }>;
+	/** Per trusted layer, the listed paths that are not there; layers with none are absent. */
+	missing: Map<Layer, string[]>;
 }
 
 export interface SnapshotOptions {
@@ -40,6 +42,7 @@ export function takeSnapshot(cwd: string, options: SnapshotOptions): Snapshot {
 		...resourcePaths(resolution, trusted),
 		rules: loadRules(ruleSources(resolution, trusted, options.appTrusted)),
 		servers: layerServers(trusted),
+		missing: new Map(trusted.map((layer) => [layer, missingPaths(layer)] as const).filter(([, paths]) => paths.length > 0)),
 	};
 }
 
@@ -49,6 +52,8 @@ export interface LayerView {
 	logicalRoot: string;
 	viaLogical: boolean;
 	trusted: boolean;
+	/** Paths the layer lists that are not there; empty for an untrusted layer, which is not checked. */
+	missing: string[];
 	contributes: { skills: string[]; prompts: string[]; context: string[]; rules: string[]; mcpServers: string[] };
 }
 
@@ -74,6 +79,7 @@ export function view(snapshot: Snapshot, loaded: readonly ContextFile[] = native
 			logicalRoot: layer.logicalRoot,
 			viaLogical: layer.viaLogical,
 			trusted,
+			missing: snapshot.missing.get(layer) ?? [],
 			contributes: {
 				skills: mine(snapshot.skillPaths, layer.config.skills),
 				prompts: mine(snapshot.promptPaths, layer.config.prompts),
@@ -97,6 +103,7 @@ export function describe(snapshot: Snapshot, loaded?: readonly ContextFile[]): s
 		const c = layer.contributes;
 		const parts: Array<[string, string[]]> = [["skills", c.skills], ["prompts", c.prompts], ["context", c.context], ["rules", c.rules], ["mcp", c.mcpServers]];
 		for (const [label, items] of parts) if (items.length) lines.push(`    ${label}: ${items.join(", ")}`);
+		if (layer.missing.length) lines.push(`    missing: ${layer.missing.join(", ")}`);
 	}
 	const app = snapshot.resolution.app;
 	const appRules = app ? [...snapshot.rules.inline, ...snapshot.rules.scoped].filter((rule) => rule.label === `repository ${app.name}`).map((rule) => rule.file) : [];
