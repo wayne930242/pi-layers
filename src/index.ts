@@ -1,7 +1,8 @@
-import type { ExtensionAPI, ExtensionContext, McpServerConfig } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolve } from "node:path";
 import { type ContextFile, layerContextFiles } from "./context.ts";
 import { expandHome, physical } from "./disk.ts";
+import { createServerSync } from "./mcp.ts";
 import { applyToPrompt } from "./prompt.ts";
 import { logicalPath } from "./resolver.ts";
 import { matchRules, rulePointers, type ScopedRule } from "./rules.ts";
@@ -39,7 +40,7 @@ export function createLayersExtension(options: LayersOptions = {}) {
 		let pending: ScopedRule[] = [];
 		// Replies asked for before the first resolution, answered when it is ready.
 		let waiting: Array<(resolution: ResolvedEvent) => void> = [];
-		const registered = new Set<string>();
+		const syncServers = createServerSync(pi);
 		const told = new Set<string>();
 
 		const tell = (notify: Notify | undefined, key: string, message: string, type: "info" | "warning") => {
@@ -48,34 +49,14 @@ export function createLayersExtension(options: LayersOptions = {}) {
 			notify?.(message, type);
 		};
 
-		const syncServers = (next: Snapshot, notify: Notify | undefined) => {
-			for (const name of registered) {
-				if (next.servers.has(name)) continue;
-				try {
-					pi.unregisterMcpServer(name);
-				} catch {
-					// Already gone with the runtime.
-				}
-				registered.delete(name);
-			}
-			for (const [name, { layer, config }] of next.servers) {
-				try {
-					pi.registerMcpServer(name, config as unknown as McpServerConfig);
-					registered.add(name);
-				} catch (error) {
-					tell(notify, `mcp:${layer.root}:${name}`, `pi-layers: layer ${layer.name} could not register MCP server "${name}": ${error instanceof Error ? error.message : String(error)}`, "warning");
-				}
-			}
-		};
-
-		const refresh = (cwd: string, ctx: Pick<ExtensionContext, "isProjectTrusted"> & { ui?: { notify: Notify } }): Snapshot => {
+		const refresh = async (cwd: string, ctx: Pick<ExtensionContext, "isProjectTrusted"> & { ui?: { notify: Notify } }): Promise<Snapshot> => {
 			const next = takeSnapshot(cwd, { trustFile: options.trustFile ?? defaultTrustFile(), appTrusted: ctx.isProjectTrusted() });
 			const notify = ctx.ui?.notify.bind(ctx.ui);
 			for (const warning of next.resolution.warnings) tell(notify, `warn:${warning.path}:${warning.message}`, `pi-layers: ${warning.path}: ${warning.message}`, "warning");
 			if (next.trust.error) tell(notify, `trust:${next.trust.error}`, `pi-layers: ignored ${next.trust.file}: ${next.trust.error}`, "warning");
 			for (const [layer, paths] of next.missing) tell(notify, `missing:${layer.root}:${paths.join("\0")}`, `pi-layers: layer ${layer.name} at ${layer.root} lists paths that do not exist, so they load nothing: ${paths.join(", ")}`, "warning");
 			for (const layer of next.untrusted) tell(notify, `untrusted:${layer.root}`, `pi-layers: layer ${layer.name} at ${layer.root} is not trusted, so nothing of it loads; to trust it, ${trustHint(next.trust, layer.logicalRoot)}`, "warning");
-			syncServers(next, notify);
+			await syncServers(next.servers, (key, message) => tell(notify, key, message, "warning"));
 			if (snapshot?.cwd !== cwd) loaded = undefined;
 			snapshot = next;
 			pending = next.rules.scoped;
@@ -87,7 +68,7 @@ export function createLayersExtension(options: LayersOptions = {}) {
 			return next;
 		};
 
-		const current = (cwd: string, ctx: ExtensionContext): Snapshot => (snapshot && snapshot.cwd === cwd ? snapshot : refresh(cwd, ctx));
+		const current = (cwd: string, ctx: ExtensionContext) => (snapshot && snapshot.cwd === cwd ? snapshot : refresh(cwd, ctx));
 
 		const unsubscribe = pi.events.on(QUERY_EVENT, (data) => {
 			const reply = data !== null && typeof data === "object" ? (data as { reply?: unknown }).reply : undefined;
@@ -100,18 +81,18 @@ export function createLayersExtension(options: LayersOptions = {}) {
 			else pi.events.emit(RESOLVED_EVENT, view(snapshot, loaded));
 		});
 
-		pi.on("session_start", (_event, ctx) => {
-			refresh(ctx.cwd, ctx);
+		pi.on("session_start", async (_event, ctx) => {
+			await refresh(ctx.cwd, ctx);
 		});
 
-		pi.on("resources_discover", (event, ctx) => {
-			const s = current(event.cwd, ctx);
+		pi.on("resources_discover", async (event, ctx) => {
+			const s = await current(event.cwd, ctx);
 			if (s.skillPaths.length === 0 && s.promptPaths.length === 0) return undefined;
 			return { skillPaths: s.skillPaths, promptPaths: s.promptPaths };
 		});
 
-		pi.on("before_agent_start", (event, ctx) => {
-			const s = current(ctx.cwd, ctx);
+		pi.on("before_agent_start", async (event, ctx) => {
+			const s = await current(ctx.cwd, ctx);
 			loaded = (event.systemPromptOptions?.contextFiles ?? []).map((file) => ({ path: file.path, content: "" }));
 			const files = [...layerContextFiles(s.trusted, loaded), ...s.rules.inline.map((rule) => ({ path: rule.file, content: rule.body }))];
 			return applyToPrompt(event, { files, pointers: rulePointers(s.rules.scoped) });
@@ -136,22 +117,15 @@ export function createLayersExtension(options: LayersOptions = {}) {
 			return { content: [...event.content, ...added] };
 		});
 
-		pi.on("session_shutdown", () => {
-			for (const name of registered) {
-				try {
-					pi.unregisterMcpServer(name);
-				} catch {
-					// The runtime is going away.
-				}
-			}
-			registered.clear();
+		pi.on("session_shutdown", async () => {
 			unsubscribe();
+			await syncServers(new Map());
 		});
 
 		pi.registerCommand("layers", {
 			description: "Show the layers of this folder, their trust, and what each contributes",
 			handler: async (_args, ctx) => {
-				const s = current(ctx.cwd, ctx);
+				const s = await current(ctx.cwd, ctx);
 				ctx.ui.notify(describe(s, loaded), "info");
 			},
 		});

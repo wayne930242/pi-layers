@@ -2,6 +2,13 @@
 
 Notable changes are recorded here in [Keep a Changelog][format] style.
 
+## [0.1.4] - 2026-12-05
+
+### Fixed
+
+- Pass layer MCP definitions directly to `pi-mcp-adapter` when installed so adapter-specific settings such as `requestHeadersCommand` reach it.
+- Keep unchanged MCP registrations on refresh and dispose of changed or removed registrations before registering replacements.
+
 ## [0.1.3] - 2026-12-04
 
 ### Added
@@ -37,6 +44,7 @@ Notable changes are recorded here in [Keep a Changelog][format] style.
 - Expose layer lookup helpers and publish or query the running extension's resolution on pi's event bus.
 
 [format]: https://keepachangelog.com/en/1.1.0/
+[0.1.4]: https://github.com/wayne930242/pi-layers/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/wayne930242/pi-layers/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/wayne930242/pi-layers/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/wayne930242/pi-layers/compare/v0.1.0...v0.1.1

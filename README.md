@@ -44,6 +44,8 @@ Unknown top-level fields are ignored with a warning.
 
 Among trusted layers, the inner layer wins for same-name skills, prompts, and MCP servers.
 Skills from pi's own user or project folders take precedence over layer skills, and a same-name server in `mcp.json` takes precedence over a layer's server.
+With `pi-mcp-adapter` installed, pi-layers passes each server definition directly to the adapter, preserving fields such as `requestHeadersCommand`.
+The adapter does not expose runtime registrations as direct tools.
 A command-based MCP server runs from its layer root unless it sets `cwd`; a relative `cwd` is resolved from that root.
 
 ## Trust a layer
