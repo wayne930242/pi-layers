@@ -44,8 +44,9 @@ Unknown top-level fields are ignored with a warning.
 
 Among trusted layers, the inner layer wins for same-name skills, prompts, and MCP servers.
 Skills from pi's own user or project folders take precedence over layer skills, and a same-name server in `mcp.json` takes precedence over a layer's server.
-With `pi-mcp-adapter` installed, pi-layers passes adapter fields such as `requestHeadersCommand` as written and sets `disabled: true` if the definition has `enabled: false` or `exposure: "hidden"`.
-A command-based MCP server runs from its layer root unless it sets `cwd`; a relative `cwd` is resolved from that root.
+With `pi-mcp-adapter`, layers accept adapter fields and map Pi’s `enabled: false` or hidden `exposure` to `disabled`, hidden `toolExposure` to `excludeTools`, `timeout` to `requestTimeoutMs`, and OAuth `callbackPort`/`callbackUrl` to `redirectUri`; legacy SSE is not supported.
+Command servers default to their layer root; relative `cwd` and `requestHeadersCommand.command` paths resolve from that root.
+Other helpers (`!command` in `headers` or `env`) run from pi’s working directory, so use absolute paths or `${HOME}/…`.
 
 ## Trust a layer
 

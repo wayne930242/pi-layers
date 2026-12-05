@@ -21,7 +21,7 @@ export const DEFAULT_CONTEXT = ["AGENTS.md"];
 const PATH_FIELDS = ["skills", "prompts", "rules", "context"] as const satisfies readonly (keyof LayerConfig)[];
 const KNOWN = new Set<string>(["name", ...PATH_FIELDS, "mcpServers", "$schema"]);
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 

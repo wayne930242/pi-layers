@@ -19,7 +19,7 @@ const FILE_TOOLS = new Set(["read", "edit", "write"]);
 export interface LayersOptions {
 	/** The trust file; defaults to `<agent dir>/pi-layers.json`. */
 	trustFile?: string;
-	/** Maximum wait for each MCP connection to close; defaults to five seconds. */
+	/** Maximum wait for the batch of closing MCP connections; defaults to five seconds. */
 	disposeTimeoutMs?: number;
 }
 

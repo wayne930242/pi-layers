@@ -62,9 +62,73 @@ for (const [label, setting] of [["enabled: false", { enabled: false }], ['exposu
 			request.result = { ok: true, registration: { dispose: async () => {} } };
 		});
 		await h.start();
-		assert.deepEqual(received, { ...definition, disabled: true });
+		assert.deepEqual(received, { url: definition.url, disabled: true, requestHeadersCommand: definition.requestHeadersCommand });
 	});
 }
+
+function acceptDefinitions(h: ReturnType<typeof harness>) {
+	const definitions = new Map<string, Request["definition"]>();
+	h.on(registerEvent, (data) => {
+		const request = data as Request;
+		definitions.set(request.name, request.definition);
+		request.result = { ok: true, registration: { dispose: async () => {} } };
+	});
+	return definitions;
+}
+
+test("Pi exposure, timeout and transport fields translate without dropping adapter fields", async (t) => {
+	const { h, servers, root } = fixture(t);
+	const seen = acceptDefinitions(h);
+	servers({
+		tools: { type: "streamable-http", url: "https://example.test", timeout: 1.1236, toolExposure: { private: "hidden", search: "direct" }, directTools: ["list"] },
+		native: { type: "stdio", command: "node", timeout: 8, requestTimeoutMs: 140, excludeTools: ["internal"], toolExposure: { internal: "hidden" } },
+	});
+	await h.start();
+	assert.deepEqual(seen.get("tools"), { url: "https://example.test", requestTimeoutMs: 1124, excludeTools: ["private"], directTools: ["list"] });
+	assert.deepEqual(seen.get("native"), { command: "node", cwd: root, requestTimeoutMs: 140, excludeTools: ["internal"] });
+});
+
+test("Pi OAuth callbacks follow loopback URL and port rules; an adapter redirectUri wins", async (t) => {
+	const { h, servers } = fixture(t);
+	const seen = acceptDefinitions(h);
+	const url = "https://example.test";
+	const entries = [
+		[{ callbackPort: 8011 }, "http://127.0.0.1:8011/callback"],
+		[{ callbackUrl: "http://localhost/finish", callbackPort: 8111 }, "http://localhost:8111/finish"],
+		[{ callbackUrl: "http://[::1]/finish" }, "http://[::1]:{port}/finish"],
+		[{ callbackUrl: "http://localhost:8111", callbackPort: 8111 }, "http://localhost:8111"],
+		[{ callbackPort: 8111, redirectUri: "http://localhost:8999/native" }, "http://localhost:8999/native"],
+	] as const;
+	servers(Object.fromEntries(entries.map(([fields], i) => [String(i), { url, type: "http", oauth: { ...fields, clientId: "test", extra: true } }])));
+	await h.start();
+	for (const [i, [, redirectUri]] of entries.entries()) assert.deepEqual(seen.get(String(i)), { url, oauth: { clientId: "test", extra: true, redirectUri } });
+});
+
+test("SSE and invalid Pi callback ports warn once and do not register", async (t) => {
+	const { h, servers } = fixture(t);
+	const seen = acceptDefinitions(h);
+	servers({ legacy: { type: "sse", url: "https://example.test" }, bad: { url: "https://example.test", oauth: { callbackPort: 9001, callbackUrl: "http://localhost:9002/x" } } });
+	await h.start();
+	await h.start();
+	assert.equal(seen.size, 0);
+	assert.equal(h.mcp.size, 0);
+	assert.deepEqual(h.notices.map(({ type }) => type), ["warning", "warning"]);
+	assert.match(h.notices[0]!.message, /legacy.*SSE/);
+	assert.match(h.notices[1]!.message, /bad.*different ports/);
+});
+
+test("header helper paths resolve from their layer, not the session directory", async (t) => {
+	const { servers, root } = fixture(t);
+	const child = join(root, "child");
+	mkdirSync(child);
+	const h = harness(child, { trustFile: join(root, "trust.json") });
+	const seen = acceptDefinitions(h);
+	const helpers = ["./bin/header", "../bin/header", "bin/header", "header", "${HOME}/bin/header", join(root, "absolute")];
+	servers(Object.fromEntries(helpers.map((command, i) => [String(i), { url: "https://example.test", requestHeadersCommand: { command, args: ["--json"] } }])));
+	await h.start();
+	const expected = [join(root, "bin/header"), join(root, "../bin/header"), join(root, "bin/header"), ...helpers.slice(3)];
+	for (const [i, command] of expected.entries()) assert.deepEqual(seen.get(String(i))?.requestHeadersCommand, { command, args: ["--json"] });
+});
 
 test("changed or removed adapter servers finish disposal before refresh returns or replaces them", async (t) => {
 	const { h, servers, root } = fixture(t);
@@ -102,6 +166,30 @@ test("a stuck disposal cannot hold up replacement or shutdown", { timeout: 1500 
 	await h.start();
 	await h.fire("session_shutdown");
 	assert.deepEqual(calls, ["register old", "dispose old", "register new", "dispose new"]);
+});
+
+test("two stuck disposals share a single deadline", async (t) => {
+	const { h, servers } = fixture(t, 100);
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const closing: string[] = [];
+	h.on(registerEvent, (data) => {
+		const request = data as Request;
+		request.result = { ok: true, registration: { dispose() {
+			closing.push(request.name);
+			return new Promise<void>(() => {});
+		} } };
+	});
+	servers({ one: { command: "one" }, two: { command: "two" } });
+	await h.start();
+	let finished = false;
+	const shutdown = h.fire("session_shutdown").then(() => { finished = true; });
+	await new Promise<void>((done) => setImmediate(done));
+	assert.deepEqual(closing, ["one", "two"]);
+	assert.equal(finished, false);
+	t.mock.timers.tick(100);
+	await new Promise<void>((done) => setImmediate(done));
+	assert.equal(finished, true);
+	await shutdown;
 });
 
 test("shutdown during replacement also disposes the replacement", async (t) => {

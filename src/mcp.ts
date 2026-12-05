@@ -1,5 +1,6 @@
 import type { ExtensionAPI, McpServerConfig } from "@earendil-works/pi-coding-agent";
 import { isDeepStrictEqual } from "node:util";
+import { adapterDefinition } from "./mcp-definition.ts";
 import type { Snapshot } from "./snapshot.ts";
 
 interface RegistrationRequest {
@@ -12,9 +13,15 @@ interface RegistrationRequest {
 type Dispose = () => void | Promise<void>;
 const DISPOSE_TIMEOUT_MS = 5_000;
 
-async function disposeWithin(dispose: Dispose, timeoutMs: number): Promise<void> {
-	const closing = dispose();
-	if (closing === undefined) return;
+async function disposeWithin(disposals: Dispose[], timeoutMs: number): Promise<void> {
+	if (!disposals.length) return;
+	const closing = Promise.all(disposals.map(async (dispose) => {
+		try {
+			await dispose();
+		} catch {
+			// Already gone with the runtime; still wait for the other connections.
+		}
+	}));
 	let timer: NodeJS.Timeout | undefined;
 	try {
 		await Promise.race([closing, new Promise<void>((done) => { timer = setTimeout(done, timeoutMs); })]);
@@ -24,8 +31,7 @@ async function disposeWithin(dispose: Dispose, timeoutMs: number): Promise<void>
 }
 
 function register(pi: ExtensionAPI, name: string, config: Record<string, unknown>): Dispose {
-	const definition = config.enabled === false || config.exposure === "hidden" ? { ...config, disabled: true } : config;
-	const request: RegistrationRequest = { version: 1, name, definition };
+	const request: RegistrationRequest = { version: 1, name, definition: adapterDefinition(config) };
 	pi.events.emit("pi-mcp-adapter:runtime-register:v1", request);
 	const result = request.result;
 	if (result !== undefined) {
@@ -42,15 +48,13 @@ export function createServerSync(pi: ExtensionAPI, disposeTimeoutMs = DISPOSE_TI
 	let settled = Promise.resolve();
 	return (servers: Snapshot["servers"], warn?: (key: string, message: string) => void): Promise<void> => {
 		const reconcile = async () => {
+			const disposals: Dispose[] = [];
 			for (const [name, registration] of registered) {
 				if (isDeepStrictEqual(registration.config, servers.get(name)?.config)) continue;
-				try {
-					await disposeWithin(registration.dispose, disposeTimeoutMs);
-				} catch {
-					// Already gone with the runtime.
-				}
+				disposals.push(registration.dispose);
 				registered.delete(name);
 			}
+			await disposeWithin(disposals, disposeTimeoutMs);
 			for (const [name, { layer, config }] of servers) {
 				if (registered.has(name)) continue;
 				try {

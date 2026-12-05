@@ -6,8 +6,9 @@ Notable changes are recorded here in [Keep a Changelog][format] style.
 
 ### Fixed
 
-- Pass adapter-specific fields such as `requestHeadersCommand` directly to `pi-mcp-adapter` while keeping servers disabled for `enabled: false` or `exposure: "hidden"`.
-- Keep unchanged MCP registrations on refresh and wait at most five seconds for each changed or removed connection to close, including on shutdown.
+- Register servers with `pi-mcp-adapter` when installed, preserving its native fields while translating Pi’s disable, hidden tool, timeout and OAuth callback settings and rejecting legacy SSE.
+- Resolve relative `requestHeadersCommand.command` paths from their layer root rather than pi’s working directory.
+- Keep unchanged MCP registrations on refresh and close changed or removed connections in parallel under one five-second deadline, including on shutdown.
 
 ## [0.1.3] - 2026-12-04
 

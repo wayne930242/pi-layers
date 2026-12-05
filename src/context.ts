@@ -1,7 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { realDisk } from "./disk.ts";
-import { DEFAULT_RULES } from "./layer-config.ts";
+import { DEFAULT_RULES, isRecord } from "./layer-config.ts";
 import type { Layer, Resolution } from "./resolver.ts";
 import type { RuleSource } from "./rules.ts";
 
@@ -97,6 +97,14 @@ export function layerServers(trusted: readonly Layer[]): Map<string, { layer: La
 			const config = { ...server };
 			if (typeof config.cwd === "string") config.cwd = isAbsolute(config.cwd) || config.cwd.startsWith("~") ? config.cwd : resolve(layer.root, config.cwd);
 			else if (typeof config.command === "string") config.cwd = layer.root;
+			const helper = config.requestHeadersCommand;
+			if (isRecord(helper) && typeof helper.command === "string") {
+				const command = helper.command;
+				// Bare names use PATH; a leading environment reference is expanded by the adapter.
+				if (!isAbsolute(command) && !command.startsWith("${") && (command.includes("/") || command.includes(sep))) {
+					config.requestHeadersCommand = { ...helper, command: resolve(layer.root, command) };
+				}
+			}
 			out.set(name, { layer, config });
 		}
 	}
