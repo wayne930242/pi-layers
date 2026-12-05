@@ -13,14 +13,14 @@ interface Request {
 	result?: { ok: true; registration: { dispose(): Promise<void> } } | { ok: false; error: Error };
 }
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, disposeTimeoutMs?: number) {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-layers-mcp-")));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	mkdirSync(join(root, ".pi"));
 	const trustFile = join(root, "trust.json");
 	writeFileSync(trustFile, JSON.stringify({ trusted: [root] }));
 	const servers = (mcpServers: Record<string, unknown>) => writeFileSync(join(root, ".pi", "layer.json"), JSON.stringify({ name: "shared", mcpServers }));
-	return { h: harness(root, { trustFile }), root, servers };
+	return { h: harness(root, { trustFile, disposeTimeoutMs }), root, servers };
 }
 
 test("the adapter gets the full HTTP definition and owns its registration until shutdown", async (t) => {
@@ -46,6 +46,26 @@ test("the adapter gets the full HTTP definition and owns its registration until 
 	assert.equal(disposed, 1);
 });
 
+for (const [label, setting] of [["enabled: false", { enabled: false }], ['exposure: "hidden"', { exposure: "hidden" }]] as const) {
+	test(`${label} disables the adapter definition without changing the pi fallback`, async (t) => {
+		const { h, servers } = fixture(t);
+		const definition = { url: "https://example.test/mcp", ...setting, disabled: false, requestHeadersCommand: { command: "headers" } };
+		servers({ search: definition });
+		await h.start();
+		assert.deepEqual(h.mcp.get("search"), definition);
+		await h.fire("session_shutdown");
+
+		let received: unknown;
+		h.on(registerEvent, (data) => {
+			const request = data as Request;
+			received = request.definition;
+			request.result = { ok: true, registration: { dispose: async () => {} } };
+		});
+		await h.start();
+		assert.deepEqual(received, { ...definition, disabled: true });
+	});
+}
+
 test("changed or removed adapter servers finish disposal before refresh returns or replaces them", async (t) => {
 	const { h, servers, root } = fixture(t);
 	const calls: string[] = [];
@@ -62,6 +82,26 @@ test("changed or removed adapter servers finish disposal before refresh returns 
 	servers({});
 	await h.start();
 	assert.deepEqual(calls, [`register first at ${root}`, "disposed first", `register second at ${root}`, "disposed second"]);
+});
+
+test("a stuck disposal cannot hold up replacement or shutdown", { timeout: 1500 }, async (t) => {
+	const { h, servers } = fixture(t, 10);
+	const calls: string[] = [];
+	h.on(registerEvent, (data) => {
+		const request = data as Request;
+		const command = String(request.definition.command);
+		calls.push(`register ${command}`);
+		request.result = { ok: true, registration: { dispose() {
+			calls.push(`dispose ${command}`);
+			return new Promise<void>(() => {});
+		} } };
+	});
+	servers({ tools: { command: "old" } });
+	await h.start();
+	servers({ tools: { command: "new" } });
+	await h.start();
+	await h.fire("session_shutdown");
+	assert.deepEqual(calls, ["register old", "dispose old", "register new", "dispose new"]);
 });
 
 test("shutdown during replacement also disposes the replacement", async (t) => {

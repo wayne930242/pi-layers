@@ -19,6 +19,8 @@ const FILE_TOOLS = new Set(["read", "edit", "write"]);
 export interface LayersOptions {
 	/** The trust file; defaults to `<agent dir>/pi-layers.json`. */
 	trustFile?: string;
+	/** Maximum wait for each MCP connection to close; defaults to five seconds. */
+	disposeTimeoutMs?: number;
 }
 
 type Notify = (message: string, type?: "info" | "warning" | "error") => void;
@@ -40,7 +42,7 @@ export function createLayersExtension(options: LayersOptions = {}) {
 		let pending: ScopedRule[] = [];
 		// Replies asked for before the first resolution, answered when it is ready.
 		let waiting: Array<(resolution: ResolvedEvent) => void> = [];
-		const syncServers = createServerSync(pi);
+		const syncServers = createServerSync(pi, options.disposeTimeoutMs);
 		const told = new Set<string>();
 
 		const tell = (notify: Notify | undefined, key: string, message: string, type: "info" | "warning") => {

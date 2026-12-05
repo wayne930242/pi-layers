@@ -6,8 +6,8 @@ Notable changes are recorded here in [Keep a Changelog][format] style.
 
 ### Fixed
 
-- Pass layer MCP definitions directly to `pi-mcp-adapter` when installed so adapter-specific settings such as `requestHeadersCommand` reach it.
-- Keep unchanged MCP registrations on refresh and dispose of changed or removed registrations before registering replacements.
+- Pass adapter-specific fields such as `requestHeadersCommand` directly to `pi-mcp-adapter` while keeping servers disabled for `enabled: false` or `exposure: "hidden"`.
+- Keep unchanged MCP registrations on refresh and wait at most five seconds for each changed or removed connection to close, including on shutdown.
 
 ## [0.1.3] - 2026-12-04
 
