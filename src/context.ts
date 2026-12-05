@@ -100,8 +100,9 @@ export function layerServers(trusted: readonly Layer[]): Map<string, { layer: La
 			const helper = config.requestHeadersCommand;
 			if (isRecord(helper) && typeof helper.command === "string") {
 				const command = helper.command;
-				// Bare names use PATH; a leading environment reference is expanded by the adapter.
-				if (!isAbsolute(command) && !command.startsWith("${") && (command.includes("/") || command.includes(sep))) {
+				// Leave bare names and leading environment references to the adapter.
+				const envReference = ["${", "$env:", "{env:"].some((prefix) => command.startsWith(prefix));
+				if (!isAbsolute(command) && !envReference && (command.includes("/") || command.includes(sep))) {
 					config.requestHeadersCommand = { ...helper, command: resolve(layer.root, command) };
 				}
 			}

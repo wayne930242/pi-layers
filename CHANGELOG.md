@@ -7,7 +7,8 @@ Notable changes are recorded here in [Keep a Changelog][format] style.
 ### Fixed
 
 - Register servers with `pi-mcp-adapter` when installed, preserving its native fields while translating Pi’s disable, hidden tool, timeout and OAuth callback settings and rejecting legacy SSE.
-- Resolve relative `requestHeadersCommand.command` paths from their layer root rather than pi’s working directory.
+- Add Pi’s hidden tools to the adapter’s exclusion list and reject invalid `exposure`, `toolExposure` or `enabled` settings rather than exposing tools.
+- Resolve relative `requestHeadersCommand.command` paths from their layer root, leaving environment references and arguments for the adapter.
 - Keep unchanged MCP registrations on refresh and close changed or removed connections in parallel under one five-second deadline, including on shutdown.
 
 ## [0.1.3] - 2026-12-04

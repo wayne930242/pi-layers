@@ -81,12 +81,26 @@ test("Pi exposure, timeout and transport fields translate without dropping adapt
 	const seen = acceptDefinitions(h);
 	servers({
 		tools: { type: "streamable-http", url: "https://example.test", timeout: 1.1236, toolExposure: { private: "hidden", search: "direct" }, directTools: ["list"] },
-		native: { type: "stdio", command: "node", timeout: 8, requestTimeoutMs: 140, excludeTools: ["internal"], toolExposure: { internal: "hidden" } },
+		native: { type: "stdio", command: "node", timeout: 8, requestTimeoutMs: 140, excludeTools: ["internal", "private"], toolExposure: { private: "hidden", archive: "hidden", summary: "deferred" } },
 	});
 	await h.start();
 	assert.deepEqual(seen.get("tools"), { url: "https://example.test", requestTimeoutMs: 1124, excludeTools: ["private"], directTools: ["list"] });
-	assert.deepEqual(seen.get("native"), { command: "node", cwd: root, requestTimeoutMs: 140, excludeTools: ["internal"] });
+	assert.deepEqual(seen.get("native"), { command: "node", cwd: root, requestTimeoutMs: 140, excludeTools: ["internal", "private", "archive"] });
 });
+
+for (const [field, invalid] of Object.entries({ exposure: "Hidden", toolExposure: { archive: "Hidden" }, enabled: "false" })) {
+	test(`invalid ${field} refuses registration and warns once`, async (t) => {
+		const { h, servers } = fixture(t);
+		const seen = acceptDefinitions(h);
+		servers({ docs: { command: "docs", excludeTools: ["internal"], [field]: invalid } });
+		await h.start();
+		await h.start();
+		assert.equal(seen.size, 0);
+		assert.equal(h.mcp.size, 0);
+		assert.deepEqual(h.notices.map(({ type }) => type), ["warning"]);
+		assert.ok(h.notices[0]!.message.includes(field));
+	});
+}
 
 test("Pi OAuth callbacks follow loopback URL and port rules; an adapter redirectUri wins", async (t) => {
 	const { h, servers } = fixture(t);
@@ -123,11 +137,12 @@ test("header helper paths resolve from their layer, not the session directory", 
 	mkdirSync(child);
 	const h = harness(child, { trustFile: join(root, "trust.json") });
 	const seen = acceptDefinitions(h);
-	const helpers = ["./bin/header", "../bin/header", "bin/header", "header", "${HOME}/bin/header", join(root, "absolute")];
-	servers(Object.fromEntries(helpers.map((command, i) => [String(i), { url: "https://example.test", requestHeadersCommand: { command, args: ["--json"] } }])));
+	const helpers = ["./bin/header", "../bin/header", "bin/header", "header", "${HOME}/bin/header", "$env:X/bin/header", "{env:X}/bin/header", "${X:-./bin}/header", join(root, "absolute")];
+	const args = ["--file", "./headers.json"];
+	servers(Object.fromEntries(helpers.map((command, i) => [String(i), { url: "https://example.test", requestHeadersCommand: { command, args } }])));
 	await h.start();
 	const expected = [join(root, "bin/header"), join(root, "../bin/header"), join(root, "bin/header"), ...helpers.slice(3)];
-	for (const [i, command] of expected.entries()) assert.deepEqual(seen.get(String(i))?.requestHeadersCommand, { command, args: ["--json"] });
+	for (const [i, command] of expected.entries()) assert.deepEqual(seen.get(String(i))?.requestHeadersCommand, { command, args });
 });
 
 test("changed or removed adapter servers finish disposal before refresh returns or replaces them", async (t) => {
