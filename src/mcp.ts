@@ -30,14 +30,23 @@ async function disposeWithin(disposals: Dispose[], timeoutMs: number): Promise<v
 	}
 }
 
-function register(pi: ExtensionAPI, name: string, config: Record<string, unknown>): Dispose {
+function adapterNameTaken(error: Error, name: string): boolean {
+	if (!(error instanceof Error)) return false;
+	if ("code" in error) return error.code === "MCP_SERVER_ALREADY_REGISTERED" && "serverName" in error && error.serverName === name;
+	// pi-mcp-adapter 7.0.1 reports a plain Error on the v1 registration response.
+	return !("serverName" in error) && error.message === `MCP server "${name}" is already registered`;
+}
+
+function register(pi: ExtensionAPI, name: string, config: Record<string, unknown>): Dispose | undefined {
 	const request: RegistrationRequest = { version: 1, name, definition: adapterDefinition(config) };
 	pi.events.emit("pi-mcp-adapter:runtime-register:v1", request);
 	const result = request.result;
 	if (result !== undefined) {
-		if (!result.ok) throw result.error;
-		return () => result.registration.dispose();
+		if (result.ok === true) return () => result.registration.dispose();
+		if (result.ok === false && adapterNameTaken(result.error, name)) return undefined;
+		throw result.error;
 	}
+	if (pi.getMcpServers().some((server) => server.name === name)) return undefined;
 	pi.registerMcpServer(name, config as unknown as McpServerConfig);
 	return () => { pi.unregisterMcpServer(name); };
 }
@@ -58,7 +67,8 @@ export function createServerSync(pi: ExtensionAPI, disposeTimeoutMs = DISPOSE_TI
 			for (const [name, { layer, config }] of servers) {
 				if (registered.has(name)) continue;
 				try {
-					registered.set(name, { config, dispose: register(pi, name, config) });
+					const dispose = register(pi, name, config);
+					if (dispose) registered.set(name, { config, dispose });
 				} catch (error) {
 					warn?.(`mcp:${layer.root}:${name}`, `pi-layers: layer ${layer.name} could not register MCP server "${name}": ${error instanceof Error ? error.message : String(error)}`);
 				}
