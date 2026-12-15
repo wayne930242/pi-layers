@@ -249,6 +249,96 @@ test("no adapter response uses pi and leaves unchanged registrations alone", asy
 	assert.equal(h.mcp.size, 0);
 });
 
+const collisionCode = "MCP_SERVER_ALREADY_REGISTERED";
+const legacyMessage = 'MCP server "tools" is already registered';
+
+for (const [version, error] of [
+	["typed", Object.assign(new Error("name taken"), { code: collisionCode, serverName: "tools" })],
+	["7.0.1", new Error(legacyMessage)],
+] as const) {
+	test(`${version} adapter collision leaves ownership alone and retries the current definition on refresh`, async (t) => {
+		const { h, servers } = fixture(t);
+		let owner: string | undefined = "foreign";
+		const disposed: string[] = [];
+		h.on(registerEvent, (data) => {
+			const request = data as Request;
+			if (owner) {
+				request.result = { ok: false, error };
+				return;
+			}
+			const command = String(request.definition.command);
+			owner = command;
+			request.result = { ok: true, registration: { async dispose() { disposed.push(command); owner = undefined; } } };
+		});
+		servers({ tools: { command: "first" } });
+		await h.start();
+		servers({ tools: { command: "second" } });
+		await h.start();
+		assert.equal(h.mcp.size, 0);
+		await h.fire("session_shutdown");
+		assert.equal(owner, "foreign");
+		assert.deepEqual(h.notices, []);
+
+		await h.start();
+		owner = undefined;
+		await h.start();
+		assert.equal(owner, "second");
+		await h.fire("session_shutdown");
+		assert.deepEqual(disposed, ["second"]);
+	});
+}
+
+test("a native registration survives identical and changed layer definitions and shutdown", async (t) => {
+	const { h, servers, root } = fixture(t);
+	const foreign = { command: "first", cwd: root };
+	h.mcp.set("tools", foreign);
+	const unregister = t.mock.method(h.mcp, "delete");
+	servers({ tools: { command: "first" } });
+	await h.start();
+	assert.strictEqual(h.mcp.get("tools"), foreign);
+	servers({ tools: { command: "second" } });
+	await h.start();
+	await h.fire("session_shutdown");
+	assert.equal(unregister.mock.callCount(), 0);
+	assert.strictEqual(h.mcp.get("tools"), foreign);
+	assert.deepEqual(h.notices, []);
+
+	await h.start();
+	h.mcp.delete("tools");
+	await h.start();
+	assert.deepEqual(h.mcp.get("tools"), { command: "second", cwd: root });
+	await h.fire("session_shutdown");
+	assert.equal(h.mcp.size, 0);
+});
+
+test("adapter errors with contradictory or incomplete metadata or similar text still warn", async (t) => {
+	const { h, servers } = fixture(t);
+	const errors = new Map([
+		["tools", Object.assign(new Error(legacyMessage), { code: collisionCode, serverName: "other" })],
+		["auth", Object.assign(new Error('MCP server "auth" is already registered'), { code: "DENIED", serverName: "auth" })],
+		["missing", Object.assign(new Error('MCP server "missing" is already registered'), { code: collisionCode })],
+		["other", new Error(legacyMessage)],
+		["suffix", new Error('MCP server "suffix" is already registered but unavailable')],
+	]);
+	servers(Object.fromEntries([...errors.keys()].map((name) => [name, { command: "node" }])));
+	h.on(registerEvent, (data) => {
+		const request = data as Request;
+		request.result = { ok: false, error: errors.get(request.name)! };
+	});
+	await h.start();
+	assert.equal(h.mcp.size, 0);
+	assert.deepEqual(h.notices.map(({ message }) => message), [...errors].map(([name, error]) =>
+		`pi-layers: layer shared could not register MCP server "${name}": ${error.message}`));
+});
+
+test("a native failure with the adapter's legacy message still warns", async (t) => {
+	const { h, servers } = fixture(t);
+	servers({ tools: { command: "node" } });
+	t.mock.method(h.mcp, "set", () => { throw new Error(legacyMessage); });
+	await h.start();
+	assert.deepEqual(h.notices, [{ type: "warning", message: `pi-layers: layer shared could not register MCP server "tools": ${legacyMessage}` }]);
+});
+
 test("adapter rejection warns once and never falls back to pi", async (t) => {
 	const { h, servers } = fixture(t);
 	servers({ tools: { command: "node" } });

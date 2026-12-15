@@ -37,6 +37,7 @@ export function harness(cwd: string, options: LayersOptions): Harness {
 	const pi = {
 		on: (event: string, handler: Handler) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
 		registerCommand: (name: string, def: { handler: (args: string, ctx: unknown) => unknown }) => h.commands!.set(name, def.handler),
+		getMcpServers: () => [...h.mcp!.keys()].map((name) => ({ name })),
 		registerMcpServer: (name: string, config: Record<string, unknown>) => h.mcp!.set(name, config),
 		unregisterMcpServer: (name: string) => h.mcp!.delete(name),
 		events: {
