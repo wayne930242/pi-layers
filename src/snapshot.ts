@@ -15,6 +15,7 @@ export interface Snapshot {
 	untrusted: Layer[];
 	skillPaths: string[];
 	promptPaths: string[];
+	ruleDirs: string[];
 	rules: RuleSet;
 	servers: Map<string, { layer: Layer; config: Record<string, unknown> }>;
 	/** Per trusted layer, the listed paths that are not there; layers with none are absent. */
@@ -33,6 +34,7 @@ export function takeSnapshot(cwd: string, options: SnapshotOptions): Snapshot {
 	const trust = readTrust(options.trustFile, options.disk);
 	const trusted = resolution.layers.filter((layer) => isTrusted(trust, layer.root, layer.logicalRoot));
 	const untrusted = resolution.layers.filter((layer) => !trusted.includes(layer));
+	const sources = ruleSources(resolution, trusted, options.appTrusted);
 	return {
 		cwd,
 		resolution,
@@ -40,7 +42,8 @@ export function takeSnapshot(cwd: string, options: SnapshotOptions): Snapshot {
 		trusted,
 		untrusted,
 		...resourcePaths(resolution, trusted),
-		rules: loadRules(ruleSources(resolution, trusted, options.appTrusted)),
+		ruleDirs: [...new Set(sources.flatMap((source) => source.dirs))],
+		rules: loadRules(sources),
 		servers: layerServers(trusted),
 		missing: new Map(trusted.map((layer) => [layer, missingPaths(layer)] as const).filter(([, paths]) => paths.length > 0)),
 	};
@@ -62,6 +65,8 @@ export interface ResolvedEvent {
 	cwd: string;
 	location: Resolution["location"];
 	layers: LayerView[];
+	/** Absolute folders of trusted rule sources, outermost first. */
+	ruleDirs: string[];
 	warnings: Resolution["warnings"];
 	trustFile: string;
 }
@@ -89,7 +94,7 @@ export function view(snapshot: Snapshot, loaded: readonly ContextFile[] = native
 			},
 		};
 	});
-	return { cwd: snapshot.cwd, location: snapshot.resolution.location, layers, warnings: snapshot.resolution.warnings, trustFile: snapshot.trust.file };
+	return { cwd: snapshot.cwd, location: snapshot.resolution.location, layers, ruleDirs: [...snapshot.ruleDirs], warnings: snapshot.resolution.warnings, trustFile: snapshot.trust.file };
 }
 
 /** The `/layers` report. */
@@ -98,16 +103,23 @@ export function describe(snapshot: Snapshot, loaded?: readonly ContextFile[]): s
 	const lines = [`pi-layers for ${v.cwd}`];
 	if (v.location.logical) lines.push(`  stands for ${v.location.logical}`);
 	if (v.layers.length === 0) lines.push("  no layers");
+	const showRules = (label: string, root: string, prefix: string) => {
+		for (const rule of snapshot.rules.all) {
+			if (rule.label !== label || rule.root !== root) continue;
+			lines.push(`${prefix}${rule.file} (${rule.kind}; agents: ${rule.agents?.join(", ") ?? "everyone"})`);
+			if (rule.agents === null) lines.push(`! ${rule.file}: agents must be a nonempty list of role names; applies to everyone`);
+		}
+	};
 	for (const layer of v.layers) {
 		lines.push(`- ${layer.name} at ${layer.root}${layer.viaLogical ? " (via logical location)" : ""}: ${layer.trusted ? "trusted" : "NOT trusted"}`);
 		const c = layer.contributes;
-		const parts: Array<[string, string[]]> = [["skills", c.skills], ["prompts", c.prompts], ["context", c.context], ["rules", c.rules], ["mcp", c.mcpServers]];
+		const parts: Array<[string, string[]]> = [["skills", c.skills], ["prompts", c.prompts], ["context", c.context], ["mcp", c.mcpServers]];
 		for (const [label, items] of parts) if (items.length) lines.push(`    ${label}: ${items.join(", ")}`);
+		showRules(`layer ${layer.name}`, layer.root, "    rules: ");
 		if (layer.missing.length) lines.push(`    missing: ${layer.missing.join(", ")}`);
 	}
 	const app = snapshot.resolution.app;
-	const appRules = app ? [...snapshot.rules.inline, ...snapshot.rules.scoped].filter((rule) => rule.label === `repository ${app.name}`).map((rule) => rule.file) : [];
-	if (appRules.length) lines.push(`- repository rules: ${appRules.join(", ")}`);
+	if (app) showRules(`repository ${app.name}`, app.root, "- repository rules: ");
 	for (const warning of v.warnings) lines.push(`! ${warning.path}: ${warning.message}`);
 	if (snapshot.trust.error) lines.push(`! ${snapshot.trust.file}: ${snapshot.trust.error}`);
 	lines.push(`trust file: ${v.trustFile}`);

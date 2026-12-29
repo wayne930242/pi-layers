@@ -63,7 +63,7 @@ Trust only folders whose instructions and MCP commands you want pi to use.
 ## Write rules
 
 Put Markdown files in a rule folder.
-Without `paths`, a rule goes into the system prompt.
+By default, a rule without `paths` goes into the system prompt.
 With `paths`, its globs are relative to the layer root and also match where a file belongs in the main checkout.
 The first successful matching `read`, `edit`, or `write` adds the rule text to the tool result.
 Compaction and `/tree` navigation let it attach again.
@@ -78,6 +78,23 @@ Use the existing error type for service failures.
 
 A checkout's own `.agents/rules` can load without a `layer.json` and follows pi's project trust.
 If the checkout root is itself an untrusted layer, those rules do not load through pi-layers.
+
+### Limit a rule to specific roles
+
+Add `agents: [reviewer, worker]` to the frontmatter to limit an inline or path rule to those roles.
+Use `main` for sessions that are not children.
+For a child (`PI_SUBAGENT_ID` set), pi-layers reads `PI_SUBAGENT_AGENT` when it loads the rules.
+A child without a role gets only unrestricted rules.
+
+Omit `agents` to include everyone.
+An empty or malformed list also includes everyone, with a warning in `/layers`.
+Check the names there: pi-layers lists roles even when they do not match the current session.
+
+### Stream rules (TTSR)
+
+A rule with `condition`, `ttsr_trigger` or `ttsrTrigger` in its frontmatter belongs to TTSR, even if it also has `paths`.
+Pi-layers labels it `TTSR` in `/layers` but never adds it to the prompt or a tool result.
+You need a TTSR extension to act on these rules.
 
 ## Inspect with `/layers`
 
@@ -103,6 +120,14 @@ pi.events.emit("pi-layers:query", { reply: (resolution) => console.log(resolutio
 The helpers work without the extension running.
 The running extension emits `pi-layers:resolved` on session start or when it resolves a new working folder.
 Use `pi-layers:query` with `reply` for the current view, or without it to receive `pi-layers:resolved` again; early queries are served when the first resolution is ready.
+
+### Rule folders
+
+Both the event and the query reply include `ruleDirs: string[]`.
+These are absolute paths in search order: trusted layers from outermost to innermost, then the checkout’s own `.agents/rules` if allowed.
+A listed folder need not exist yet.
+
+## License
 
 MIT ([LICENSE](LICENSE)); the [rule loader][rules-credit] and [checkout resolver][checkout-credit] were adapted from MIT-licensed code.
 

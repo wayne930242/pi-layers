@@ -3,7 +3,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { compileGlobs, matchesGlobs } from "./glob.ts";
 import { parseFrontmatter, stripBlockComments } from "./markdown.ts";
 
-// Rules: every `*.md` under a layer's rules folders. A rule without `paths:` frontmatter applies always and is inlined into the system prompt; a rule with `paths:` (globs relative to the layer root)
+// Among non-stream rules for this role, a rule without `paths:` goes into the system prompt; a rule with `paths:` (globs relative to the layer root)
 // is listed as a pointer, and its body is added to the result of the first read/edit/write that touches a matching file, once per rule until compaction or /tree.
 // Behaviour follows pi-code `extensions/claude-rules.ts` (MIT, ilovepixelart, v1.10.2).
 
@@ -36,7 +36,17 @@ export interface ScopedRule {
 	root: string;
 }
 
+export interface RuleInfo {
+	file: string;
+	label: string;
+	root: string;
+	kind: "inline" | "path" | "TTSR";
+	agents?: string[] | null;
+}
+
 export interface RuleSet {
+	/** Inventory for /layers, including stream rules and rules for other roles. */
+	all: RuleInfo[];
 	inline: InlineRule[];
 	scoped: ScopedRule[];
 }
@@ -83,7 +93,9 @@ function markdownFiles(dir: string, visited = new Set<string>()): string[] {
 
 /** The rules of every source, outer source first. A file reached twice (the umbrella as a layer and as the checkout) counts once, at its first place. */
 export function loadRules(sources: readonly RuleSource[]): RuleSet {
-	const set: RuleSet = { inline: [], scoped: [] };
+	const childRole = process.env.PI_SUBAGENT_AGENT?.trim();
+	const role = process.env.PI_SUBAGENT_ID ? (childRole === "main" ? undefined : childRole) : "main";
+	const set: RuleSet = { all: [], inline: [], scoped: [] };
 	const seen = new Set<string>();
 	for (const source of sources) {
 		for (const dir of source.dirs) {
@@ -99,9 +111,13 @@ export function loadRules(sources: readonly RuleSource[]): RuleSet {
 				}
 				const parsed = parseFrontmatter(text);
 				const body = stripBlockComments(parsed.body).trim();
-				if (!body) continue;
-				if (parsed.paths.length === 0) set.inline.push({ file, body, label: source.label, root: source.root });
-				else set.scoped.push({ file, paths: parsed.paths, globs: compileGlobs(parsed.paths), body, roots: [...new Set([source.root, source.logicalRoot])], label: source.label, root: source.root });
+				if (!body && !parsed.stream) continue;
+				const origin = { file, label: source.label, root: source.root };
+				const { agents, paths, stream } = parsed;
+				set.all.push({ ...origin, agents, kind: stream ? "TTSR" : paths.length ? "path" : "inline" });
+				if (stream || (agents && (!role || !agents.includes(role)))) continue;
+				if (!paths.length) set.inline.push({ ...origin, body });
+				else set.scoped.push({ ...origin, paths, globs: compileGlobs(paths), body, roots: [...new Set([source.root, source.logicalRoot])] });
 			}
 		}
 	}

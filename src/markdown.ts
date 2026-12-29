@@ -1,9 +1,14 @@
-// Rule files: YAML-ish frontmatter with `paths:` (a glob, an inline list, or a block list), and whole-line HTML comments dropped from the body outside fenced code.
+import { isScalar, isSeq, parseDocument } from "yaml";
+
+// Keep the original paths parser: unquoted glob lists need not be valid YAML.
 // Ported from pi-code `extensions/claude-rules.ts` and `extensions/internal/strip-comments.ts` (MIT, ilovepixelart, v1.10.2).
 
 export interface Frontmatter {
 	paths: string[];
 	body: string;
+	stream: boolean;
+	/** Undefined means absent; null means invalid and applies to everyone. */
+	agents?: string[] | null;
 }
 
 const unquote = (value: string): string => value.replace(/^["']|["']$/g, "");
@@ -59,11 +64,29 @@ function parsePaths(frontmatter: string): string[] {
 	return items;
 }
 
-/** Split frontmatter off the front of a rule file, extracting `paths`. */
+function parseAgents(doc: ReturnType<typeof parseDocument>): string[] | null | undefined {
+	if (!doc.has("agents")) return undefined;
+	const agents = doc.get("agents");
+	if (!isSeq(agents) || !agents.items.length || !agents.range) return null;
+	// Ignore errors in unrelated fields, e.g. paths: [**/*.{js,ts}].
+	const [start, , end] = agents.range;
+	if (doc.errors.some(({ code, pos }) => code === "DUPLICATE_KEY" || (pos[0] >= start && pos[0] <= end))) return null;
+	const names: string[] = [];
+	for (const item of agents.items) {
+		if (!isScalar(item) || typeof item.value !== "string" || !item.value.trim()) return null;
+		names.push(item.value.trim());
+	}
+	return names;
+}
+
 export function parseFrontmatter(content: string): Frontmatter {
 	const match = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(content);
-	if (!match) return { paths: [], body: content };
-	return { paths: parsePaths(match[1] ?? ""), body: content.slice(match[0].length) };
+	if (!match) return { paths: [], stream: false, body: content };
+	const header = match[1] ?? "";
+	const doc = parseDocument(header);
+	// TTSR also accepts raw patterns that are not well-formed YAML.
+	const stream = /^(?:condition|ttsr_trigger|ttsrTrigger)\s*:/m.test(header) || ["condition", "ttsr_trigger", "ttsrTrigger"].some((key) => doc.has(key));
+	return { paths: parsePaths(header), stream, agents: parseAgents(doc), body: content.slice(match[0].length) };
 }
 
 interface Fence {
