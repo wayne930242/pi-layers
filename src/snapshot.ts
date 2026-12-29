@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { type ContextFile, layerContextFiles, layerServers, missingPaths, nativeContextFiles, resourcePaths, ruleSources } from "./context.ts";
 import type { Disk } from "./disk.ts";
 import { type Layer, type Resolution, resolveLayers } from "./resolver.ts";
-import { loadRules, type RuleSet } from "./rules.ts";
+import { distinctDirs, loadRules, type RuleSet } from "./rules.ts";
 import { isTrusted, readTrust, type TrustList } from "./trust.ts";
 
 // Everything one working folder gets from its layers, computed once per session start (or cwd change) from the resolution and the trust file, plus the views other code shows or publishes.
@@ -42,7 +42,7 @@ export function takeSnapshot(cwd: string, options: SnapshotOptions): Snapshot {
 		trusted,
 		untrusted,
 		...resourcePaths(resolution, trusted),
-		ruleDirs: [...new Set(sources.flatMap((source) => source.dirs))],
+		ruleDirs: distinctDirs(sources.flatMap((source) => source.dirs)),
 		rules: loadRules(sources),
 		servers: layerServers(trusted),
 		missing: new Map(trusted.map((layer) => [layer, missingPaths(layer)] as const).filter(([, paths]) => paths.length > 0)),
@@ -107,7 +107,7 @@ export function describe(snapshot: Snapshot, loaded?: readonly ContextFile[]): s
 		for (const rule of snapshot.rules.all) {
 			if (rule.label !== label || rule.root !== root) continue;
 			lines.push(`${prefix}${rule.file} (${rule.kind}; agents: ${rule.agents?.join(", ") ?? "everyone"})`);
-			if (rule.agents === null) lines.push(`! ${rule.file}: agents must be a nonempty list of role names; applies to everyone`);
+			if (rule.agents === null) lines.push(`! ${rule.file}: agents must be a nonempty list of role names${rule.kind === "TTSR" ? "" : "; applies to everyone"}`);
 		}
 	};
 	for (const layer of v.layers) {

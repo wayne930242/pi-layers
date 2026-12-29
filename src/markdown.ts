@@ -64,8 +64,9 @@ function parsePaths(frontmatter: string): string[] {
 	return items;
 }
 
-function parseAgents(doc: ReturnType<typeof parseDocument>): string[] | null | undefined {
-	if (!doc.has("agents")) return undefined;
+function parseAgents(doc: ReturnType<typeof parseDocument>, header: string): string[] | null | undefined {
+	// A YAML error in an earlier field can swallow the key: say so instead of dropping the limit silently.
+	if (!doc.has("agents")) return /^agents\s*:/m.test(header) ? null : undefined;
 	const agents = doc.get("agents");
 	if (!isSeq(agents) || !agents.items.length || !agents.range) return null;
 	// Ignore errors in unrelated fields, e.g. paths: [**/*.{js,ts}].
@@ -86,7 +87,7 @@ export function parseFrontmatter(content: string): Frontmatter {
 	const doc = parseDocument(header);
 	// TTSR also accepts raw patterns that are not well-formed YAML.
 	const stream = /^(?:condition|ttsr_trigger|ttsrTrigger)\s*:/m.test(header) || ["condition", "ttsr_trigger", "ttsrTrigger"].some((key) => doc.has(key));
-	return { paths: parsePaths(header), stream, agents: parseAgents(doc), body: content.slice(match[0].length) };
+	return { paths: parsePaths(header), stream, agents: parseAgents(doc, header), body: content.slice(match[0].length) };
 }
 
 interface Fence {

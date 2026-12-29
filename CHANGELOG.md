@@ -2,6 +2,19 @@
 
 Notable changes are recorded here in [Keep a Changelog][format] style.
 
+## [Unreleased]
+
+### Added
+
+- Limit a rule to roles with `agents: [reviewer, worker]` in its frontmatter (`main` for a session that is no child). Rules without it apply to everyone, as before.
+- Publish `ruleDirs`, the absolute trusted rule folders, on `pi-layers:resolved` and in the query.
+
+### Changed
+
+- Leave stream rules (`condition`, `ttsr_trigger`, `ttsrTrigger`) out of the prompt and of file touches; an extension that watches the stream applies them. `contributes.rules` lists only what this session gets.
+- Show one line per rule in `/layers`, with its kind and roles, and warn there about an invalid `agents`.
+- Parse `agents` with the `yaml` package, a new dependency.
+
 ## [0.1.4] - 2026-12-05
 
 ### Fixed

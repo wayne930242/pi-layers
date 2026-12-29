@@ -91,6 +91,12 @@ function markdownFiles(dir: string, visited = new Set<string>()): string[] {
 	return out;
 }
 
+/** The folders without repeats, compared by real path; the first spelling stays. */
+export function distinctDirs(dirs: readonly string[]): string[] {
+	const seen = new Set<string>();
+	return dirs.filter((dir) => !seen.has(realOr(dir)) && seen.add(realOr(dir)));
+}
+
 /** The rules of every source, outer source first. A file reached twice (the umbrella as a layer and as the checkout) counts once, at its first place. */
 export function loadRules(sources: readonly RuleSource[]): RuleSet {
 	const childRole = process.env.PI_SUBAGENT_AGENT?.trim();

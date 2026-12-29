@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { parseFrontmatter } from "../src/markdown.ts";
+import { distinctDirs } from "../src/rules.ts";
 import { takeSnapshot, view, type ResolvedEvent } from "../src/snapshot.ts";
 import { harness } from "./harness.ts";
 
@@ -84,4 +86,13 @@ test("/layers shows excluded roles and warns about invalid lists without hiding 
 		assert.ok(systemPrompt.includes(`Body: ${name}`));
 		assert.match(report, new RegExp(`! .*${name}\\.md.*agents`));
 	}
+});
+
+test("a YAML error in an earlier field warns about agents; a stream rule is not said to apply to everyone", () => {
+	for (const head of ["description: Use this: always", 'description: "open', "junk"]) assert.equal(parseFrontmatter(`---\n${head}\nagents: [reviewer]\n---\nBody`).agents, null);
+	assert.equal(parseFrontmatter("---\ndescription: Use this: always\n---\nagents: none").agents, undefined);
+});
+
+test("one folder under two spellings is published once, at its first place", () => {
+	assert.deepEqual(distinctDirs([shared, local, `${shared}/`]), [shared, local]);
 });
