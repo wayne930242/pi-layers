@@ -96,6 +96,13 @@ A rule with `condition`, `ttsr_trigger` or `ttsrTrigger` in its frontmatter belo
 Pi-layers labels it `TTSR` in `/layers` but never adds it to the prompt or a tool result.
 You need a TTSR extension to act on these rules.
 
+## See what is loaded with `/loads`
+
+Run `/loads` to list the context files, rules, skills and tools this session has, with paths and sizes but no contents.
+A path rule shows whether its text was already given or still waits for a matching file; rules limited to other roles are listed apart.
+`/loads shell` keeps the lines that contain `shell`.
+Rules in `~/.pi/agent/rules` belong to the extension that applies them, not to pi-layers.
+
 ## Inspect with `/layers`
 
 Run `/layers` to see which layers were found, whether they are trusted, what they contribute, any configuration warnings, and the trust file in use.

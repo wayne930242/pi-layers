@@ -51,6 +51,13 @@ export interface RuleSet {
 	scoped: ScopedRule[];
 }
 
+/** The role `agents` is matched against: `main` for a session that is no child, undefined for a child without a role. */
+export function sessionRole(): string | undefined {
+	if (!process.env.PI_SUBAGENT_ID) return "main";
+	const role = process.env.PI_SUBAGENT_AGENT?.trim();
+	return role && role !== "main" ? role : undefined;
+}
+
 const realOr = (path: string): string => {
 	try {
 		return realpathSync(path);
@@ -99,8 +106,7 @@ export function distinctDirs(dirs: readonly string[]): string[] {
 
 /** The rules of every source, outer source first. A file reached twice (the umbrella as a layer and as the checkout) counts once, at its first place. */
 export function loadRules(sources: readonly RuleSource[]): RuleSet {
-	const childRole = process.env.PI_SUBAGENT_AGENT?.trim();
-	const role = process.env.PI_SUBAGENT_ID ? (childRole === "main" ? undefined : childRole) : "main";
+	const role = sessionRole();
 	const set: RuleSet = { all: [], inline: [], scoped: [] };
 	const seen = new Set<string>();
 	for (const source of sources) {

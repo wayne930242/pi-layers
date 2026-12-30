@@ -10,6 +10,8 @@ export interface ContextFile {
 }
 
 export interface Harness {
+	/** What pi's base prompt options hold, for commands. */
+	base?: Record<string, unknown>;
 	notices: Array<{ message: string; type?: string }>;
 	emitted: Array<{ channel: string; data: unknown }>;
 	mcp: Map<string, Record<string, unknown>>;
@@ -55,6 +57,7 @@ export function harness(cwd: string, options: LayersOptions): Harness {
 		hasUI: true,
 		mode: "tui",
 		isProjectTrusted: () => true,
+		getSystemPromptOptions: () => ({ cwd, contextFiles: [], ...h.base }),
 		ui: { notify: (message: string, type?: string) => h.notices!.push({ message, type }) },
 	};
 	const fire = async (event: string, payload: unknown = {}) => {

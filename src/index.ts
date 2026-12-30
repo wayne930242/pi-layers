@@ -2,10 +2,11 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { resolve } from "node:path";
 import { type ContextFile, layerContextFiles } from "./context.ts";
 import { expandHome, physical } from "./disk.ts";
+import { describeLoads } from "./loads.ts";
 import { createServerSync } from "./mcp.ts";
 import { applyToPrompt } from "./prompt.ts";
 import { logicalPath } from "./resolver.ts";
-import { matchRules, rulePointers, type ScopedRule } from "./rules.ts";
+import { matchRules, rulePointers, type ScopedRule, sessionRole } from "./rules.ts";
 import { describe, type ResolvedEvent, type Snapshot, takeSnapshot, view } from "./snapshot.ts";
 import { defaultTrustFile, trustHint } from "./trust.ts";
 
@@ -129,6 +130,24 @@ export function createLayersExtension(options: LayersOptions = {}) {
 			handler: async (_args, ctx) => {
 				const s = await current(ctx.cwd, ctx);
 				ctx.ui.notify(describe(s, loaded), "info");
+			},
+		});
+
+		pi.registerCommand("loads", {
+			description: "Show what this session has loaded: context files, rules, skills and tools (/loads <word> filters)",
+			handler: async (args, ctx) => {
+				const s = await current(ctx.cwd, ctx);
+				const { contextFiles = [], skills = [], selectedTools } = ctx.getSystemPromptOptions();
+				ctx.ui.notify(describeLoads({
+					cwd: s.cwd,
+					role: sessionRole(),
+					native: contextFiles,
+					added: layerContextFiles(s.trusted, contextFiles),
+					skills,
+					tools: selectedTools ?? pi.getActiveTools(),
+					rules: s.rules.all,
+					pending,
+				}, args), "info");
 			},
 		});
 	};
