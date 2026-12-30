@@ -80,5 +80,5 @@ test("of two .claude/rules folders the nearest one counts", () => {
 	writeFileSync(join(inner, "near.md"), "near");
 	const files = otherRuleFiles(join(app, "inner"));
 	assert.ok(files.includes(join(inner, "near.md")));
-	assert.ok(!files.some((file) => file.endsWith("own.md")));
+	assert.ok(!files.includes(join(root, ".claude", "rules", "own.md")));
 });
