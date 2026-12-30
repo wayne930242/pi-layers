@@ -11,7 +11,16 @@ Notable changes are recorded here in [Keep a Changelog][format] style.
 
 ### Changed
 
-- If the base cannot be read within one second, the session uses the files on disk until its next compaction and says so.
+- The first prompt waits up to one second for the base, then uses disk files until the next prompt after the read finishes.
+  Background reads stop after ten seconds, on replacement or at shutdown.
+- `/layers` explains skipped reads and invalid base configurations, which now affect only their own repository.
+  Inline rules flag text that differs from disk.
+
+### Fixed
+
+- Disabling native context discovery preserves layer context and updates existing native entries, including in options retained for a forced prompt.
+- Nested worktrees use the inner checkout’s instructions, explicit context files load independently, and renamed instructions survive changes to the layer’s paths.
+- Git reads ignore inherited repository variables, disable external helpers and no longer require the `--no-lazy-fetch` option.
 
 ## [0.3.0] - 2026-12-30
 

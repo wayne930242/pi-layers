@@ -37,16 +37,20 @@ export function takeSnapshot(cwd: string, options: SnapshotOptions): Snapshot {
 	const trusted = resolution.layers.filter((layer) => isTrusted(trust, layer.root, layer.logicalRoot));
 	const untrusted = resolution.layers.filter((layer) => !trusted.includes(layer));
 	const sources = ruleSources(resolution, trusted, options.appTrusted);
+	// Discovery precedes the base read. Never register another checkout's resources
+	// for the app: only the inner checkout's disk can supply them.
+	const app = resolution.app;
+	const resources = trusted.filter((layer) => layer.logicalRoot !== app?.logicalRoot || layer.root === app.root);
 	return {
 		cwd,
 		resolution,
 		trust,
 		trusted,
 		untrusted,
-		...resourcePaths(resolution, trusted),
+		...resourcePaths(resolution, resources),
 		ruleDirs: distinctDirs(sources.flatMap((source) => source.dirs)),
 		rules: loadRules(sources),
-		servers: layerServers(trusted),
+		servers: layerServers(resources),
 		missing: new Map(trusted.map((layer) => [layer, missingPaths(layer)] as const).filter(([, paths]) => paths.length > 0)),
 	};
 }

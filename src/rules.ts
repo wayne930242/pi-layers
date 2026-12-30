@@ -134,7 +134,7 @@ export function loadRules(sources: readonly RuleSource[], effective?: Map<string
 				const { agents, paths, stream } = parsed;
 				set.all.push({ ...origin, agents, kind: stream ? "TTSR" : paths.length ? "path" : "inline" });
 				if (stream || (agents && (!role || !agents.includes(role)))) continue;
-				if (!paths.length) set.inline.push({ ...origin, body });
+				if (!paths.length) set.inline.push({ ...origin, body: (instruction?.version ?? "") + body });
 				else set.scoped.push({ ...origin, base: instruction?.base, paths, globs: compileGlobs(paths), body, roots: [...new Set([source.root, source.logicalRoot])] });
 			}
 		}

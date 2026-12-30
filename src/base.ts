@@ -1,10 +1,10 @@
 import { basename, dirname, join } from "node:path";
 import { openTree, type BaseTree, type Instruction } from "./base-tree.ts";
-import { checkoutOf, logicalOf, placeOf } from "./checkout.ts";
+import { checkoutOf, logicalOf } from "./checkout.ts";
 import { missingPaths, ruleSources, type ContextFile } from "./context.ts";
 import { ancestors, physical, realDisk, under } from "./disk.ts";
 import { DEFAULT_RULES, parseLayerConfig } from "./layer-config.ts";
-import { LAYER_FILE, layerCandidates, type Layer } from "./resolver.ts";
+import { innerLayers, LAYER_FILE, layerCandidates, type Layer } from "./resolver.ts";
 import { loadRules } from "./rules.ts";
 import type { Snapshot } from "./snapshot.ts";
 import { isTrusted } from "./trust.ts";
@@ -15,6 +15,7 @@ interface Repository {
 	root: string;
 	logical: string;
 	folders: string[];
+	outer: string[];
 	candidates: string[];
 	app: boolean;
 }
@@ -39,31 +40,31 @@ function repositories(s: Snapshot, appTrusted: boolean): Repository[] {
 	for (const dir of layerCandidates(location.physical).reverse()) {
 		const place = checkoutOf(dir, realDisk);
 		if (place.kind === "none") continue;
+		const root = place.root, logical = logicalOf(root, realDisk);
+		const inner = [...repos.values()].find((repo) => repo.logical === logical);
+		const outer = inner && inner.root !== root;
+		if (outer && physicalChain.has(dir)) inner.outer.push(dir);
 		const logicalRoot = logicalOf(dir, realDisk);
 		if (seen.has(logicalRoot)) continue;
 		seen.add(logicalRoot);
 		if (s.untrusted.some((l) => l.root === dir)) continue;
-		const root = place.root, logical = logicalOf(root, realDisk);
 		if (root !== app.root && !isTrusted(s.trust, root, logical)) continue;
-		let item = repos.get(root);
-		if (!item) {
-			item = { root, logical, app: root === app.root, folders: [], candidates: [] };
-			repos.set(root, item);
-		}
-		if (physicalChain.has(dir)) item.folders.unshift(dir);
+		const item = repos.get(root) ?? { root, logical, app: root === app.root, folders: [], outer: [], candidates: [] };
+		repos.set(root, item);
+		if (!outer && physicalChain.has(dir)) item.folders.unshift(dir);
 		const refused = !s.trusted.some((layer) => layer.root === dir) && s.resolution.warnings.some((w) => w.path === join(dir, LAYER_FILE));
 		if (!refused && isTrusted(s.trust, dir, logicalRoot)) item.candidates.unshift(dir);
 	}
-	return [...repos.values()];
+	return [...repos.values()].filter((repo) => repo.folders.length || repo.candidates.length);
 }
 
 /** Only instruction fields come from Git, even when a new layer has no disk config at all. */
-async function instructionsFor(root: string, disk: Layer | undefined, tree: BaseTree, cwd: string): Promise<Layer | undefined> {
+async function instructionsFor(root: string, disk: Layer | undefined, tree: BaseTree, cwd: string): Promise<Layer | string | undefined> {
 	const file = await tree.read(join(root, LAYER_FILE));
 	if (!file && !disk) return;
 	const logicalRoot = disk?.logicalRoot ?? logicalOf(root, realDisk);
 	const parsed = parseLayerConfig(file?.text ?? '{"rules":[],"context":[]}', logicalRoot);
-	if ("error" in parsed) throw new Error(`invalid base ${LAYER_FILE}`);
+	if ("error" in parsed) return `${join(root, LAYER_FILE)}: ${parsed.error}`;
 	const { rules, context, declared } = parsed.config;
 	const name = disk?.name ?? basename(logicalRoot);
 	const resources = disk?.config ?? { name, skills: [], prompts: [], mcpServers: {}, declared: [] };
@@ -81,14 +82,13 @@ async function resolveBases(s: Snapshot, repos: Repository[], signal: AbortSigna
 		const configured = s.trust.base?.get(repo.logical);
 		const ref = configured ?? "origin/HEAD";
 		const label = `${repo.logical}: ${ref} (${configured ? "configured" : "default"})`;
-		const main = placeOf(repo.root, realDisk).repo;
-		if (main && main !== repo.root && under(repo.root, main)) instructions.folders.set(main, undefined);
+		for (const dir of repo.outer) instructions.folders.set(dir, undefined);
 		const tree = await openTree(repo.root, ref, signal);
 		if (typeof tree === "string") return `${label}: ${tree}; using disk`;
 		const treeSha = tree.sha.slice(0, 7);
 		function content(path: string, file: Instruction) {
 			instructions.keys.set(path, file.key);
-			return file.base && file.text !== realDisk.read(path) ? `Version of ${ref} at ${treeSha}; the copy on disk differs.\n${file.text}` : file.text;
+			return (file.version ?? "") + file.text;
 		}
 		try {
 			const dirs = new Set(repo.app ? DEFAULT_RULES.map((dir) => join(repo.root, dir)) : []);
@@ -98,6 +98,14 @@ async function resolveBases(s: Snapshot, repos: Repository[], signal: AbortSigna
 				...s.trusted.filter((layer) => repo.candidates.includes(layer.root)).flatMap(scope),
 				...(repo.app ? [join(repo.root, ".agents")] : []),
 			]);
+			// Validate the entire repository before publishing any of its replacements.
+			const effective: Layer[] = [];
+			for (const root of repo.candidates) {
+				const layer = await instructionsFor(root, layers.get(root), tree, s.resolution.location.physical);
+				if (typeof layer === "string") return `${label}: ${layer}; using disk`;
+				if (layer) effective.push(layer);
+			}
+			await tree.include(effective.flatMap(scope));
 			for (const dir of repo.folders) {
 				const paths = names.map((name) => join(dir, name));
 				let onDisk = realDisk.kind(paths[0]!) === "file";
@@ -111,31 +119,40 @@ async function resolveBases(s: Snapshot, repos: Repository[], signal: AbortSigna
 					break;
 				}
 			}
-			for (const root of repo.candidates) {
-				const effective = await instructionsFor(root, layers.get(root), tree, s.resolution.location.physical);
-				if (!effective) continue;
-				layers.set(root, effective);
-				await tree.include(scope(effective));
-				for (const name of effective.config.context) {
+			const contexts = new Map<string, Instruction>();
+			for (const layer of effective) {
+				const { root, config } = layer;
+				layers.set(root, layer);
+				for (const name of config.context) {
 					const path = join(root, name), dir = dirname(path);
-					if (names.includes(basename(path)) && repo.folders.includes(dir)) {
+					if (!config.declared.includes("context") && repo.folders.includes(dir)) {
 						// The default AGENTS.md must not undo pi's choice of an override or sibling.
 						const selected = instructions.folders.get(dir);
 						instructions.context.set(path, selected?.path === path ? selected.content : undefined);
 						continue;
 					}
 					const file = await tree.read(path);
-					instructions.context.set(path, file && content(path, file));
+					if (file) contexts.set(path, file);
+					else instructions.context.set(path, undefined);
 				}
-				for (const name of effective.config.rules) dirs.add(join(root, name));
+				for (const name of config.rules) dirs.add(join(root, name));
 			}
 			for (const dir of dirs) rules.set(dir, await tree.markdown(dir));
+			// Suppress a rename only when the old branch file actually contributes.
+			const groups = [contexts, ...[...dirs].map((dir) => rules.get(dir)!)];
+			const loaded = new Set(groups.flatMap((group) => [...group.values()].map((file) => file.key)));
+			for (const group of groups) for (const [path, file] of group) {
+				if (!file.from || !loaded.has(physical(file.from))) continue;
+				group.delete(path);
+				if (group === contexts) instructions.context.set(path, undefined);
+			}
+			for (const [path, file] of contexts) instructions.context.set(path, content(path, file));
 			return `${label} at ${treeSha}`;
 		} finally {
 			tree.close();
 		}
 	}));
-	const ordered = layerCandidates(s.resolution.location.physical).flatMap((root) => layers.get(root) ?? []);
+	const ordered = innerLayers(layerCandidates(s.resolution.location.physical).flatMap((root) => layers.get(root) ?? []));
 	const resolution = { ...s.resolution, layers: ordered };
 	const trusted = ordered.filter((layer) => !s.untrusted.includes(layer));
 	const sources = ruleSources(resolution, trusted, true);
@@ -149,29 +166,23 @@ async function resolveBases(s: Snapshot, repos: Repository[], signal: AbortSigna
 }
 
 /** Publish only whole generations. A late or failed read cannot modify the disk snapshot. */
-export function startBases(s: Snapshot, appTrusted: boolean, timeout: number, warn: (message: string) => void): Promise<Snapshot> | undefined {
+export function startBases(s: Snapshot, appTrusted: boolean, controller: AbortController, timeout: number): Promise<Snapshot> | undefined {
 	const repos = repositories(s, appTrusted);
 	if (!repos.length) return;
-	const controller = new AbortController();
-	let timer: NodeJS.Timeout;
-	const deadline = new Promise<never>((_, reject) => {
-		timer = setTimeout(() => reject(new Error("timeout")), timeout);
-	});
-	return Promise.race([resolveBases(s, repos, controller.signal), deadline]).catch((error: unknown) => {
+	const timer = setTimeout(() => controller.abort(), timeout);
+	return resolveBases(s, repos, controller.signal).catch(() => {
+		const reason = controller.signal.aborted ? "timeout" : "Git read failed";
 		controller.abort();
-		const reason = error instanceof Error && error.message === "timeout" ? "timeout" : "Git read failed";
-		const message = `${reason}; using disk until compaction`;
-		warn(message);
-		return { ...s, instructions: { status: [message], folders: new Map(), context: new Map(), keys: new Map() } };
+		return { ...s, instructions: { status: [`${reason}; using disk until compaction`], folders: new Map(), context: new Map(), keys: new Map() } };
 	}).finally(() => clearTimeout(timer));
 }
 
 /** Preserve user/extension entries and insert new native files before the next descendant. */
-export function replaceContext(files: ContextFile[], instructions: Instructions): void {
+export function replaceContext(files: ContextFile[], instructions: Instructions, insert: boolean): void {
 	for (const [dir, replacement] of instructions.folders) {
 		const at = files.findIndex((file) => names.includes(basename(file.path)) && physical(dirname(file.path)) === dir);
 		if (at >= 0) files.splice(at, 1, ...(replacement ? [{ ...replacement }] : []));
-		else if (replacement) {
+		else if (replacement && insert) {
 			const next = files.findIndex((file) => under(physical(dirname(file.path)), dir));
 			files.splice(next < 0 ? files.length : next, 0, { ...replacement });
 		}

@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { buildFixture, buildNestedTree, git, put } from "./fixture.ts";
 import { harness, type Harness } from "./harness.ts";
 
@@ -17,7 +19,7 @@ const report = async (h: Harness, command = "layers") => {
 	return h.notices.at(-1)!.message;
 };
 function project(t: TestContext, initial: Record<string, string> = {}, inside = false) {
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), "layers base-")));
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "layers old base-")));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const main = join(dir, "main"), wt = join(inside ? main : dir, "feature"), trustFile = join(dir, "trust.json");
 	put(trustFile, JSON.stringify({ trusted: [main] }));
@@ -37,7 +39,7 @@ function project(t: TestContext, initial: Record<string, string> = {}, inside = 
 	return { dir, main, wt, trustFile, advance, session: (cwd = wt) => harness(cwd, { trustFile }) };
 }
 
-test("old worktree: start to first prompt, stable until compaction", async (t) => {
+test("F012 old worktree: start to first prompt, stable until compaction", async (t) => {
 	const { wt, advance, session } = project(t);
 	advance();
 	const h = session();
@@ -52,7 +54,7 @@ test("old worktree: start to first prompt, stable until compaction", async (t) =
 	await h.fire("session_compact");
 	assert.match((await prompt()).systemPrompt, /after/);
 	assert.match(first.systemPrompt, /Version of origin\/HEAD at [a-f0-9]{7,}; the copy on disk differs\.\nlatest/);
-	assert.doesNotMatch(first.systemPrompt, /old/);
+	assert.doesNotMatch(first.contextFiles[0]!.content, /old/);
 });
 
 for (const kind of ["committed", "dirty", "ignored", "untracked", "restored", "squashed"] as const) {
@@ -227,7 +229,7 @@ test("rename then rewrite keeps a changed source; landing requires matching file
 	assert.doesNotMatch(systemPrompt, /wrong type|rewritten/);
 });
 
-test("SDK-disabled native context stays absent; disk scanners retain their directories", async (t) => {
+test("SDK-disabled native discovery keeps layer context and disk scanners retain their directories", async (t) => {
 	const { main, wt, advance, session } = project(t, { [layer]: '{"rules":["legacy"]}', "legacy/a.md": "old rule" });
 	put(join(main, layer), '{"rules":["modern"]}');
 	put(join(main, "modern/b.md"), "new rule");
@@ -235,7 +237,7 @@ test("SDK-disabled native context stays absent; disk scanners retain their direc
 	const h = session();
 	await h.start();
 	const result = await h.prompt([]);
-	assert.doesNotMatch(result.systemPrompt, /AGENTS.md/);
+	assert.match(result.systemPrompt, /Layer main instructions[^]*latest/);
 	assert.match(result.systemPrompt, /new rule/);
 	assert.ok((h.query() as {ruleDirs: string[]}).ruleDirs.includes(join(wt, "legacy")));
 });
@@ -300,7 +302,7 @@ test("an override wins the folder even when the layer defaults to AGENTS.md", as
 	assert.deepEqual(contextFiles.map((f) => f.content), ["local override", "applies"]);
 });
 
-test("disabled discovery inserts no context; old pi keeps disk and reports it", async (t) => {
+test("disabled discovery inserts no native entry; old pi keeps disk and reports it", async (t) => {
 	const { wt, advance, session } = project(t, { [layer]: "{}" });
 	advance();
 	const h = session();
@@ -311,7 +313,7 @@ test("disabled discovery inserts no context; old pi keeps disk and reports it", 
 	assert.match(await report(h), /native context files from disk/);
 	process.argv.push("--no-context-files");
 	try {
-		assert.deepEqual((await h.prompt()).contextFiles, []);
+		assert.match((await h.prompt()).systemPrompt, /Layer main instructions[^]*latest/);
 	} finally {
 		process.argv.pop();
 	}
@@ -358,6 +360,251 @@ for (const reason of ["no remote", "no merge base", "timeout"] as const) test(`d
 	for (let i = 0; i < 2; i++) assert.deepEqual((await h.prompt([file(wt)])).contextFiles, [file(wt)]);
 	assert.match(await report(h), reason === "no remote" ? /origin\/HEAD.*disk/i : new RegExp(`${reason}.*disk`, "i"));
 	if (reason === "timeout") assert.equal(h.notices.filter((n) => n.type === "warning").length, 1);
+});
+
+test("F001 disabled discovery keeps layer files and replaces existing entries only", async (t) => {
+	const { main, wt, advance, session } = project(t, { [layer]: '{"context":["docs/x.md"]}', "docs/x.md": "extra", "sub/CLAUDE.md": "drop" });
+	git(main, "rm", "sub/CLAUDE.md");
+	put(join(main, "sub/deep", agents), "not inserted");
+	advance();
+	put(join(wt, "sub/deep/file"), "");
+	process.argv.push("--no-context-files");
+	t.after(() => { process.argv.pop(); });
+	const ordinary = session(main);
+	const start = performance.now();
+	await ordinary.start();
+	const prompt = await ordinary.prompt();
+	t.diagnostic(`main through first prompt ${(performance.now() - start).toFixed(2)}ms`);
+	assert.match(prompt.systemPrompt, /extra/);
+	const h = session(join(wt, "sub/deep"));
+	await h.start();
+	const result = await h.prompt([file(wt), file(wt, "sub/CLAUDE.md")]);
+	assert.match(result.systemPrompt, /latest[^]*extra/);
+	assert.doesNotMatch(result.systemPrompt, /not inserted|drop/);
+});
+
+function wrapGit(t: TestContext, dir: string, script: string) {
+	const shim = join(dir, "git"), path = process.env.PATH;
+	put(shim, `#!/bin/sh\nexport PATH="\${PATH#*:}"\n${script}\nexec git "$@"\n`);
+	chmodSync(shim, 0o755);
+	process.env.PATH = `${dir}:${path}`;
+	t.after(() => { process.env.PATH = path; });
+	return shim;
+}
+
+for (const id of ["F002", "F011"]) test(`${id} safe Git through diff, log and batch reads`, async (t) => {
+	const { dir, main, wt, session, advance } = project(t, { [rules + "x.md"]: "original" });
+	put(join(wt, rules, "x.md"), "mine");
+	advance();
+	// A signature header is enough for Git to request verification. No key or signer needed.
+	const commitText = execFileSync("git", ["cat-file", "commit", "HEAD"], { cwd: main, encoding: "utf8" });
+	const input = commitText.replace("\n\n", "\ngpgsig -----BEGIN PGP SIGNATURE-----\n fixture\n -----END PGP SIGNATURE-----\n\n");
+	const signed = execFileSync("git", ["hash-object", "-w", "-t", "commit", "--stdin"], { cwd: main, input, encoding: "utf8" }).trim();
+	git(main, "update-ref", "refs/remotes/origin/HEAD", signed);
+	const helper = join(dir, "helper");
+	put(helper, '#!/bin/sh\ntouch "$0.called"\nexit 1\n');
+	chmodSync(helper, 0o755);
+	git(main, "config", "log.showSignature", "true");
+	git(main, "config", "gpg.program", helper);
+	const shim = wrapGit(t, dir, 'echo "$GIT_NO_LAZY_FETCH $@" >> "$0.calls"');
+	const h = session();
+	await h.start();
+	assert.match((await h.prompt([file(wt)])).systemPrompt, /latest[^]*mine/);
+	if (id === "F002") assert.equal(existsSync(helper + ".called"), false);
+	const calls = readFileSync(shim + ".calls", "utf8").trim().split("\n");
+	for (const cmd of ["diff-tree", "log", "cat-file"]) assert.ok(calls.some((line) => line.includes(` ${cmd} `)));
+	for (const line of calls) {
+		if (id === "F011") {
+			assert.match(line, /^1 /);
+			assert.doesNotMatch(line, /--no-lazy-fetch/);
+		} else {
+			for (const option of ["--no-pager", "core.fsmonitor=false", "core.hooksPath=", "log.showSignature=false"]) assert.ok(line.includes(option), line);
+			if (/ (diff-tree|log) /.test(line)) assert.match(line, /--no-ext-diff --no-textconv/);
+		}
+	}
+});
+
+for (const late of [false, true]) test(`F003 slow git: prompt ${late ? "times out then recovers" : "after background read"}`, async (t) => {
+	const { dir, wt, session, advance } = project(t);
+	advance();
+	const shim = wrapGit(t, dir, 'case " $* " in *" rev-parse "*) echo $$ > "$0.pid"; sleep 1.4;; esac');
+	const h = session();
+	await h.start();
+	if (late) {
+		const start = performance.now();
+		assert.equal((await h.prompt([file(wt)])).contextFiles[0]!.content, "old");
+		assert.ok(performance.now() - start < 1300);
+		assert.equal(h.notices.filter((n) => n.type === "warning").length, 1);
+	} else await delay(1100);
+	if (late) await report(h);
+	assert.match((await h.prompt([file(wt)])).systemPrompt, /latest/);
+	assertGone(shim);
+});
+
+function assertGone(shim: string) {
+	const pid = Number(readFileSync(shim + ".pid", "utf8"));
+	assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+}
+for (const reason of ["shutdown", "replacement", "guard"]) test(`F010 hung git ends on ${reason}`, async (t) => {
+	const { dir, session } = project(t);
+	const shim = wrapGit(t, dir, 'if [ ! -f "$0.pid" ]; then echo $$ > "$0.pid"; exec sleep 20; fi');
+	const h = session();
+	await h.start();
+	await delay(150);
+	if (reason === "guard") {
+		const start = performance.now();
+		await h.prompt();
+		assert.match(await report(h), /timeout; using disk until compaction/);
+		assert.ok(performance.now() - start >= 9000);
+		assert.match(h.notices[0]!.message, /timeout/);
+	} else await h.fire(reason === "shutdown" ? "session_shutdown" : "session_compact");
+	await delay(150);
+	assertGone(shim);
+});
+
+test("F004 inner base-only layer wins over different main text", async (t) => {
+	const { main, wt, session } = project(t, {}, true);
+	put(join(main, layer), "{}");
+	put(join(main, rules, "x.md"), "outer stale");
+	put(join(main, "skills/demo"), "outer");
+	git(main, "add", layer, rules);
+	git(main, "commit", "-qm", "layer");
+	put(join(main, rules, "x.md"), "inner newest");
+	git(main, "commit", "-qam", "new");
+	git(main, "update-ref", "refs/remotes/origin/HEAD", "HEAD");
+	git(main, "reset", "--hard", "HEAD^");
+	put(join(main, layer), '{"skills":["skills"],"mcpServers":{"outer":{"command":"outer"}}}');
+	const h = session();
+	await h.start();
+	const result = await h.prompt([file(main), file(wt)]);
+	assert.equal(h.mcp.size, 0);
+	assert.equal(await h.discover(), undefined);
+	assert.match(result.systemPrompt, /inner newest/);
+	assert.doesNotMatch(result.systemPrompt, /outer stale/);
+	assert.equal((h.query() as { layers: unknown[] }).layers.length, 1);
+});
+
+for (const linked of [false, true]) test(`F005 discard parent checkout folders (linked=${linked})`, async (t) => {
+	const { main, wt, session } = project(t);
+	const outer = linked ? wt : main, inner = join(outer, "apps/inner");
+	git(main, "worktree", "add", "-qb", "inner", inner);
+	put(join(outer, agents), "outer");
+	put(join(outer, "apps", agents), "middle");
+	const h = session(inner);
+	await h.start();
+	assert.deepEqual((await h.prompt([file(outer), file(outer, "apps/AGENTS.md"), file(inner)])).contextFiles, [file(inner)]);
+});
+
+test("F005 distinct enclosing layer still reads its base", async (t) => {
+	const { main, advance, session } = project(t, { "apps/.pi/layer.json": "{}", "apps/AGENTS.md": "stale" });
+	put(join(main, "apps", agents), "current enclosing");
+	advance();
+	git(main, "reset", "--hard", "HEAD^");
+	const inner = join(main, "apps/inner");
+	git(main, "worktree", "add", "-qb", "inner", inner);
+	const h = session(inner);
+	await h.start();
+	const result = await h.prompt([file(main, "apps/AGENTS.md"), file(inner)]);
+	assert.match(result.systemPrompt, /Layer apps instructions[^]*current enclosing/);
+	assert.doesNotMatch(result.systemPrompt, /stale/);
+});
+
+test("F006 explicit native siblings both load", async (t) => {
+	const { wt, session } = project(t, { [layer]: '{"context":["AGENTS.md","CLAUDE.md"]}', "CLAUDE.md": "sibling" });
+	const h = session();
+	await h.start();
+	assert.match((await h.prompt([file(wt)])).systemPrompt, /sibling/);
+	assert.deepEqual(h.notices, []);
+});
+
+test("F007 renamed context and moved rules remain when old paths leave scope", async (t) => {
+	const { wt, main, advance, session } = project(t, { [layer]: '{"context":["docs/a"],"rules":["policy/a"]}', "docs/a": "document", "policy/a/x.md": "policy body" });
+	for (const path of ["docs", "policy"]) git(main, "mv", `${path}/a`, `${path}/b`);
+	put(join(main, layer), '{"context":["docs/b"],"rules":["policy/b"]}');
+	advance();
+	for (const path of ["docs/a", "policy/a/x.md"]) put(join(wt, path), "branch");
+	const h = session();
+	await h.start();
+	assert.match((await h.prompt([file(wt)])).systemPrompt, /document[^]*policy body/);
+	assert.deepEqual(h.notices, []);
+});
+
+test("F007 linked rule folder and explicit context do not restore suppressed renames", async (t) => {
+	const { wt, main, advance, session } = project(t, { [layer]: '{"context":["docs/a","docs/b"],"rules":["policy"]}', "docs/a": "original doc", "docs/rules/a.md": "original rule" });
+	symlinkSync("docs/rules", join(main, "policy"));
+	git(main, "mv", "docs/a", "docs/b");
+	git(main, "mv", "docs/rules/a.md", "docs/rules/b.md");
+	advance();
+	put(join(wt, "docs/a"), "own doc");
+	put(join(wt, "docs/b"), "original doc");
+	put(join(wt, "docs/rules/a.md"), "own rule");
+	const h = session();
+	await h.start();
+	const result = await h.prompt([file(wt)]);
+	assert.match(result.systemPrompt, /own doc[^]*own rule/);
+	assert.doesNotMatch(result.systemPrompt, /original doc|original rule/);
+});
+
+test("F008 forced prompt keeps updated provider options", async (t) => {
+	const { wt, advance, session } = project(t);
+	advance();
+	const h = session(), native = [file(wt)];
+	await h.start();
+	await h.fire("before_agent_start", { systemPrompt: "fixed", systemPromptOptions: { contextFiles: native, forceSystemPrompt: "fixed" } });
+	assert.match(native[0]!.content, /latest/);
+});
+
+test("F009 exported Git repository variables cannot divert a read", async (t) => {
+	const { wt, session, advance } = project(t);
+	const other = project(t);
+	advance();
+	other.advance("foreign");
+	const previous = process.env.GIT_DIR;
+	process.env.GIT_DIR = join(other.main, ".git");
+	t.after(() => { if (previous) process.env.GIT_DIR = previous; else delete process.env.GIT_DIR; });
+	const h = session();
+	await h.start();
+	assert.match((await h.prompt([file(wt)])).systemPrompt, /latest/);
+});
+
+test("F013 untrusted project explains skipped Git", async (t) => {
+	const { wt, dir, trustFile } = project(t);
+	const shim = wrapGit(t, dir, 'touch "$0.called"');
+	const h = harness(wt, { trustFile }, false);
+	await h.start();
+	await h.prompt();
+	assert.equal(existsSync(shim + ".called"), false);
+	assert.match(await report(h), /base.*not trusted/);
+});
+
+test("F014 invalid umbrella config falls back locally; configured develop beats origin HEAD", async (t) => {
+	const fx = buildFixture();
+	t.after(fx.cleanup);
+	for (const root of [fx.umbrella, fx.submodule]) {
+		git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+		git(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+		put(join(root, agents), "develop text");
+		if (root === fx.umbrella) put(join(root, layer), "{");
+		commit(root);
+		git(root, "branch", "develop");
+		git(root, "reset", "--hard", "HEAD^");
+	}
+	put(fx.trusted, JSON.stringify({ trusted: [fx.umbrella], base: { [fx.umbrella]: "develop", [fx.submodule]: "develop" } }));
+	const h = harness(fx.submoduleWorktree, { trustFile: fx.trusted });
+	await h.start();
+	assert.match((await h.prompt([file(fx.submoduleWorktree)])).systemPrompt, /develop text[^]*Umbrella instructions/);
+	assert.match(await report(h), /layer.json.*invalid JSON/);
+});
+
+test("F016 inline provenance leaves event frontmatter intact", async (t) => {
+	const { main, session, advance } = project(t);
+	const text = "---\nlabel: demo\n---\ninline body";
+	put(join(main, rules, "x.md"), text);
+	advance();
+	const h = session();
+	await h.start();
+	assert.match((await h.prompt()).systemPrompt, /the copy on disk differs\.\ninline body/);
+	assert.equal((h.query() as { rules: { text: string }[] }).rules[0]!.text, text);
 });
 
 test("no Git outside linked sessions; trusted worktree starts Git with safe options", async (t) => {

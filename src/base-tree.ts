@@ -6,7 +6,14 @@ import { promisify } from "node:util";
 import { physical, realDisk, under } from "./disk.ts";
 
 const run = promisify(execFile);
-const flags = ["--no-lazy-fetch", "--literal-pathspecs", "-c", "core.fsmonitor=false"];
+// Only inspect objects (never checkout, smudge or convert). Disable configured
+// helpers even for plumbing, and deny transports on Git without lazy-fetch control.
+const flags = ["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "log.showSignature=false", "-c", "diff.submodule=short"];
+function gitOptions(cwd: string, signal: AbortSignal) {
+	const inherited = Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key));
+	const env = { ...Object.fromEntries(inherited), GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_OPTIONAL_LOCKS: "0" };
+	return { cwd, signal, env, killSignal: "SIGKILL" as const };
+}
 const diffFlags = ["--no-ext-diff", "--no-textconv", "--no-abbrev", "--raw", "-z"];
 
 interface Entry {
@@ -43,8 +50,8 @@ function* changes(raw: string): Generator<[string, Change]> {
 }
 
 /** One process per repository, including when reading a config or a link discovers more blobs. */
-function blobReader(root: string, signal: AbortSignal) {
-	const child = spawn("git", [...flags, "cat-file", "--batch"], { cwd: root, signal, stdio: ["pipe", "pipe", "ignore"] });
+function blobReader(options: ReturnType<typeof gitOptions>) {
+	const child = spawn("git", [...flags, "cat-file", "--batch"], { ...options, stdio: ["pipe", "pipe", "ignore"] });
 	child.on("error", (error) => child.stdout.destroy(error));
 	child.stdin.on("error", (error) => child.stdout.destroy(error));
 	const chunks = child.stdout[Symbol.asyncIterator]();
@@ -56,7 +63,7 @@ function blobReader(root: string, signal: AbortSignal) {
 	}
 	const cache = new Map<string, string>();
 	return {
-		close: () => child.stdin.end(),
+		close: () => child.kill("SIGKILL"),
 		async read(oid: string) {
 			const cached = cache.get(oid);
 			if (cached !== undefined) return cached;
@@ -80,6 +87,8 @@ export interface Instruction {
 	/** Canonical identity, including links that exist only in the base. */
 	key: string;
 	base: boolean;
+	from?: string;
+	version?: string;
 }
 
 export interface BaseTree {
@@ -93,7 +102,8 @@ export interface BaseTree {
 
 /** A read-only union of the fetched tree and disk. Only paths used by the session are opened. */
 export async function openTree(root: string, ref: string, signal: AbortSignal): Promise<BaseTree | string> {
-	const git = async (...args: string[]) => (await run("git", [...flags, ...args], { cwd: root, signal, maxBuffer: 64 * 1024 * 1024 })).stdout;
+	const options = gitOptions(root, signal);
+	const git = async (...args: string[]) => (await run("git", [...flags, ...args], { ...options, maxBuffer: 64 * 1024 * 1024 })).stdout;
 	const sha = (await git("rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`).catch((error) => {
 		if (error.code === 1) return "";
 		throw error;
@@ -116,7 +126,7 @@ export async function openTree(root: string, ref: string, signal: AbortSignal): 
 		const specs = extra.map((path) => rel(path) || ".");
 		const [listing, raw] = await Promise.all([
 			git("ls-tree", "-rz", fork, "--", ...specs),
-			git("diff-tree", ...diffFlags, "--no-commit-id", "-r", "-M", fork, sha, "--", ...specs),
+			fork === sha ? "" : git("diff-tree", ...diffFlags, "--no-commit-id", "-r", "-M", fork, sha, "--", ...specs),
 		]);
 		for (const path of extra) indexed.add(path);
 		for (const line of listing.split("\0")) {
@@ -140,7 +150,7 @@ export async function openTree(root: string, ref: string, signal: AbortSignal): 
 	}
 	const current = (name: string) => delta.has(name) ? delta.get(name)!.after : original.get(name);
 	let blobs: ReturnType<typeof blobReader> | undefined;
-	const blob = (oid: string) => (blobs ??= blobReader(root, signal)).read(oid);
+	const blob = (oid: string) => (blobs ??= blobReader(options)).read(oid);
 	const decisions = new Map<string, boolean>();
 	const history = new Map<string, Set<string>>();
 	let scanned = 0;
@@ -208,9 +218,11 @@ export async function openTree(root: string, ref: string, signal: AbortSignal): 
 		// A later rewrite can hide the rename from the endpoint diff.
 		if (!found.disk && entry && !original.has(name) && !delta.get(name)?.from && hasDeletion) await scanHistory();
 		const from = delta.get(name)?.from ?? renamed.get(name);
-		if (!found.disk && from && !current(from) && await changed(join(root, from))) return;
 		const text = found.disk ? realDisk.read(key) : entry ? await blob(entry.oid) : undefined;
-		if (text !== undefined) return { text, key: found.disk ? physical(key) : key, base: !found.disk };
+		if (text === undefined) return;
+		if (found.disk) return { text, key: physical(key), base: false };
+		const version = text !== realDisk.read(path) ? `Version of ${ref} at ${sha.slice(0, 7)}; the copy on disk differs.\n` : undefined;
+		return { text, key, base: true, version, from: from && !current(from) ? join(root, from) : undefined };
 	}
 	async function markdown(dir: string) {
 		const files = new Map<string, Instruction>(), seen = new Set<string>();

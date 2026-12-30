@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { replaceContext, startBases } from "./base.ts";
 import { type ContextFile, layerContextFiles, nativeContextFiles } from "./context.ts";
 import { expandHome, physical } from "./disk.ts";
@@ -47,8 +48,9 @@ export function createLayersExtension(options: LayersOptions = {}) {
 		let loaded: ContextFile[] | undefined;
 		let added: ContextFile[] | undefined;
 		let bases: Promise<void> | undefined;
+		let controller: AbortController | undefined;
 		let staged: Snapshot | undefined;
-		let discoveryOff: boolean | undefined;
+		let timedOut = false;
 		let legacy = false;
 		let pending: ScopedRule[] = [];
 		// Replies asked for before the first resolution, answered when it is ready.
@@ -73,17 +75,22 @@ export function createLayersExtension(options: LayersOptions = {}) {
 		};
 
 		const prepare = (disk: Snapshot, trusted: boolean, notify?: Notify, compact = false) => {
-			staged = undefined;
-			const read = startBases(disk, trusted, options.baseTimeoutMs ?? 1000, (message) => {
-				if (bases === generation) notify?.(`pi-layers: ${message}`, "warning");
-			});
+			controller?.abort();
+			controller = new AbortController();
+			timedOut = false;
+			staged = compact ? disk : undefined;
+			const read = startBases(disk, trusted, controller, options.baseTimeoutMs ?? 10_000);
 			if (!read && !compact) reportMissing(disk, notify);
 			const result = read ?? (compact ? Promise.resolve(disk) : undefined);
 			const generation = result?.then((next) => {
 				if (bases !== generation) return;
+				controller = undefined;
+				for (const status of next.instructions?.status ?? []) {
+					if (status.includes("; using disk") && !timedOut) notify?.(`pi-layers: ${status}`, "warning");
+				}
 				reportMissing(next, notify);
 				// Automatic compaction can continue the old prompt without before_agent_start.
-				if (compact) staged = next;
+				if (compact || timedOut) staged = next;
 				else activate(next);
 			});
 			bases = generation;
@@ -98,7 +105,6 @@ export function createLayersExtension(options: LayersOptions = {}) {
 			await syncServers(next.servers, (key, message) => tell(notify, key, message, "warning"));
 			loaded = added = undefined;
 			legacy = false;
-			discoveryOff = undefined;
 			snapshot = next;
 			pending = next.rules.scoped;
 			const published = view(next, loaded);
@@ -134,31 +140,38 @@ export function createLayersExtension(options: LayersOptions = {}) {
 		});
 
 		pi.on("before_agent_start", async (event, ctx) => {
+			const deadline = performance.now() + 1000;
 			await current(ctx.cwd, ctx);
-			await bases;
+			if (bases && controller && !timedOut) {
+				const timer = new AbortController();
+				const expired = delay(deadline - performance.now(), true, { signal: timer.signal });
+				if (await Promise.race([bases, expired])) {
+					timedOut = true;
+					ctx.ui?.notify("pi-layers: base read timeout; using disk until the base is ready", "warning");
+				}
+				timer.abort();
+			}
 			if (staged) {
 				activate(staged);
 				staged = undefined;
 			}
 			const s = snapshot!;
 			const native = event.systemPromptOptions?.contextFiles;
-			// Pi exposes the loaded list but not the SDK loader's switch. An omitted
-			// disk file distinguishes disabled discovery from an empty project.
-			discoveryOff ??= options.noContextFiles ?? (!!s.instructions && native?.length === 0 && nativeContextFiles(s.resolution).length > 0);
-			const disabled = discoveryOff || process.argv.some((arg) => arg === "--no-context-files" || arg === "-nc");
-			if (s.instructions && !disabled) {
+			if (s.instructions) {
 				if (!native) legacy = true;
 				else {
 					const original = [...native], before = event.systemPrompt;
-					replaceContext(native, s.instructions);
-					if (event.systemPrompt === before && JSON.stringify(native) !== JSON.stringify(original)) {
+					// The SDK exposes the list, not its switch. Infer only if no switch was supplied.
+					const disabled = options.noContextFiles ?? (process.argv.includes("--no-context-files") || process.argv.includes("-nc") || (!native.length && nativeContextFiles(s.resolution).length > 0));
+					replaceContext(native, s.instructions, !disabled);
+					if (event.systemPromptOptions?.forceSystemPrompt === undefined && event.systemPrompt === before && JSON.stringify(native) !== JSON.stringify(original)) {
 						native.splice(0, native.length, ...original);
 						legacy = true;
 					}
 				}
 			}
 			loaded = (native ?? []).map(({ path, content }) => ({ path, content }));
-			added = disabled ? [] : layerContextFiles(s.trusted, loaded, s.instructions);
+			added = layerContextFiles(s.trusted, loaded, s.instructions);
 			const files = [...added, ...s.rules.inline.map((rule) => ({ path: rule.file, content: rule.body }))];
 			return applyToPrompt(event, { files, pointers: rulePointers(s.rules.scoped) });
 		});
@@ -190,6 +203,7 @@ export function createLayersExtension(options: LayersOptions = {}) {
 
 		pi.on("session_shutdown", async () => {
 			bases = undefined;
+			controller?.abort();
 			unsubscribe();
 			await syncServers(new Map());
 		});
@@ -199,7 +213,10 @@ export function createLayersExtension(options: LayersOptions = {}) {
 			handler: async (_args, ctx) => {
 				await current(ctx.cwd, ctx);
 				await bases;
-				ctx.ui.notify(describe(snapshot!, loaded) + (legacy ? "\nThis pi keeps native context files from disk." : ""), "info");
+				const untrusted = !ctx.isProjectTrusted() || snapshot!.untrusted.some((layer) => layer.root === snapshot!.resolution.app?.root);
+				const skipped = untrusted ? "\n  base not read: project not trusted; using disk." : "";
+				const upcoming = staged?.instructions?.status.map((status) => `\n  base (next prompt) ${status}`).join("") ?? "";
+				ctx.ui.notify(describe(snapshot!, loaded) + skipped + upcoming + (legacy ? "\nThis pi keeps native context files from disk." : ""), "info");
 			},
 		});
 

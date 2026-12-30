@@ -116,8 +116,12 @@ function compute(cwd: string, real: string, disk: Disk, home: string): Resolutio
 		layers.push({ name: parsed.config.name, root: dir, logicalRoot, config: parsed.config, viaLogical: !under(real, dir) });
 	}
 	const app = place.root && place.repo ? { name: basename(place.repo), root: place.root, logicalRoot: logicalOf(place.root, disk) } : undefined;
+	return { location, layers: innerLayers(layers), ...(app ? { app } : {}), warnings };
+}
+
+export function innerLayers(layers: Layer[]): Layer[] {
 	const inner = new Map(layers.map((layer) => [layer.logicalRoot, layer]));
-	return { location, layers: layers.filter((layer) => inner.get(layer.logicalRoot) === layer), ...(app ? { app } : {}), warnings };
+	return layers.filter((layer) => inner.get(layer.logicalRoot) === layer);
 }
 
 /** Candidate folders include layers whose config may exist only on the fetched base. */

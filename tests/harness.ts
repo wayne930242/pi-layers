@@ -32,7 +32,7 @@ export interface Harness {
 	run(name: string, args?: string): Promise<unknown>;
 }
 
-export function harness(cwd: string, options: LayersOptions): Harness {
+export function harness(cwd: string, options: LayersOptions, trusted = true): Harness {
 	const handlers = new Map<string, Handler[]>();
 	const listeners = new Map<string, Array<(data: unknown) => void>>();
 	const h: Partial<Harness> = { notices: [], emitted: [], mcp: new Map(), commands: new Map() };
@@ -56,7 +56,7 @@ export function harness(cwd: string, options: LayersOptions): Harness {
 		cwd,
 		hasUI: true,
 		mode: "tui",
-		isProjectTrusted: () => true,
+		isProjectTrusted: () => trusted,
 		getSystemPromptOptions: () => ({ cwd, contextFiles: [], ...h.base }),
 		ui: { notify: (message: string, type?: string) => h.notices!.push({ message, type }) },
 	};

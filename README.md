@@ -74,13 +74,19 @@ To use another ref, set `base` in `pi-layers.json` with the path of the main che
 
 Changes since the merge base win, including uncommitted and ignored files, unless that version already landed on the base.
 Pi’s context files are chosen by folder; an `AGENTS.override.md` keeps that folder on disk.
+`--no-context-files` prevents pi-layers from inserting missing native entries, not from updating or removing entries another extension supplied.
+Layer context still loads, including both `AGENTS.md` and `CLAUDE.md` if explicitly listed.
 With the SDK, pass the loader’s `noContextFiles` setting to `createLayersExtension` too: pi exposes only the resulting list, and an empty project looks the same as disabled discovery.
 Layer `context` and `rules` use the base, but names, skills, prompts, and MCP servers stay on disk.
+For a worktree inside another checkout of the same project, only the inner checkout supplies the project root’s skills, prompts and MCP servers.
 Ordinary checkouts read only the disk and start no Git process.
 
 Run `/layers` to see the ref, commit, or reason for falling back to disk.
 Pi-layers never fetches and refreshes the base only at session start, on a folder change, or after compaction.
-A failed read or a timeout after one second keeps the disk version until the next refresh.
+The first prompt waits up to one second for the background read, then warns and uses disk files.
+If the read finishes later, the next prompt uses the base.
+A read that fails or takes ten seconds leaves the session on disk until the next refresh.
+An invalid base `layer.json` sends only its own repository back to disk.
 
 ## Write rules
 
