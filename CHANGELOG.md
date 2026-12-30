@@ -2,6 +2,17 @@
 
 Notable changes are recorded here in [Keep a Changelog][format] style.
 
+## [Unreleased]
+
+### Added
+
+- A session in a linked worktree reads context files, layer context and rules from the base branch of each repository, except the files its own branch changed. `base` in `pi-layers.json` names the ref for a repository; the default is `origin/HEAD`. `/layers` shows the ref and commit used.
+- The resolved event carries `rules`: the path and full text of each effective rule file.
+
+### Changed
+
+- If the base cannot be read within one second, the session uses the files on disk until its next compaction and says so.
+
 ## [0.3.0] - 2026-12-30
 
 ### Added
