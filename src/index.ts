@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { resolve } from "node:path";
 import { type ContextFile, layerContextFiles } from "./context.ts";
 import { expandHome, physical } from "./disk.ts";
-import { describeLoads } from "./loads.ts";
+import { describeLoads, otherRuleFiles } from "./loads.ts";
 import { createServerSync } from "./mcp.ts";
 import { applyToPrompt } from "./prompt.ts";
 import { logicalPath } from "./resolver.ts";
@@ -146,6 +146,7 @@ export function createLayersExtension(options: LayersOptions = {}) {
 					skills,
 					tools: selectedTools ?? pi.getActiveTools(),
 					rules: s.rules.all,
+					others: otherRuleFiles(s.cwd),
 					pending,
 				}, args), "info");
 			},

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { otherRuleFiles } from "../src/loads.ts";
 import { harness } from "./harness.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-loads-")));
@@ -18,13 +19,16 @@ rule("always", "description: all");
 rule("typed", "paths: app/**/*.ts");
 rule("stream", "condition: test");
 rule("review", "agents: [reviewer]");
+rule("odd", "agents: reviewer");
+mkdirSync(join(root, ".claude", "rules"), { recursive: true });
+writeFileSync(join(root, ".claude", "rules", "own.md"), "Body of own");
 
 const skill = (name: string, extra = {}) => ({ name, description: "0123456789", filePath: `/skills/${name}/SKILL.md`, ...extra });
 const base = { contextFiles: [{ path: "/own/AGENTS.md", content: "secret" }], skills: [skill("zeta"), skill("alpha"), skill("quiet", { disableModelInvocation: true })], selectedTools: ["read", "bash"] };
 
 async function loads(env: Record<string, string>, steps: (h: ReturnType<typeof harness>) => Promise<void>, args = "") {
 	const previous = process.env;
-	process.env = { ...previous, PI_SUBAGENT_ID: undefined, PI_SUBAGENT_AGENT: undefined, ...env };
+	process.env = { ...previous, PI_SUBAGENT_ID: undefined, PI_SUBAGENT_AGENT: undefined, CLAUDE_CONFIG_DIR: join(root, "none"), PI_CODING_AGENT_DIR: join(root, "none"), ...env };
 	try {
 		const h = harness(app, { trustFile: join(root, "trusted.json") });
 		h.base = base;
@@ -43,10 +47,12 @@ test("/loads names what this session has, with the state of each rule and no con
 	assert.match(text, /Context files \(2\)\n {2}\/own\/AGENTS\.md \(6 chars\)\n {2}.*TEAM\.md \(\d+ chars, from a layer\)/);
 	assert.match(text, /always\.md \(in the prompt\)/);
 	assert.match(text, /typed\.md \(waits for a matching file\)/);
-	assert.match(text, /stream\.md \(stream rule, see \/ttsr\)/);
+	assert.match(text, /stream\.md \(stream rule, for a TTSR extension\)/);
 	assert.match(text, /Rules for other roles, not loaded \(1\)\n {2}.*review\.md \(reviewer\)/);
 	assert.match(text, /Skills \(3\)\n {2}alpha: .*\n {2}quiet \(only by command\): .*\n {2}zeta: /);
-	assert.match(text, /read, bash/);
+	assert.match(text, /Tools \(2\)\n {2}read, bash/);
+	assert.match(text, /Rule files of other extensions .*\(1\)\n {2}.*\.claude\/rules\/own\.md/);
+	assert.match(text, /odd\.md \(in the prompt; its agents field is malformed/);
 	assert.match(text, /Skill descriptions: 20 chars/);
 	assert.doesNotMatch(text, /secret|stay private|Body of/);
 });
@@ -65,5 +71,14 @@ test("the role decides, and a word filters", async () => {
 	const some = await loads({}, async () => {}, " ALPHA ");
 	assert.match(some, /Skills \(1 of 3\)\n {2}alpha/);
 	assert.doesNotMatch(some, /zeta|Context files/);
-	assert.match(await loads({}, async () => {}, "nothing-here"), /Nothing loaded matches "nothing-here"/);
+	assert.match(await loads({}, async () => {}, "nothing-here"), /Nothing listed here matches "nothing-here"/);
+});
+
+test("of two .claude/rules folders the nearest one counts", () => {
+	const inner = join(app, "inner", ".claude", "rules");
+	mkdirSync(inner, { recursive: true });
+	writeFileSync(join(inner, "near.md"), "near");
+	const files = otherRuleFiles(join(app, "inner"));
+	assert.ok(files.includes(join(inner, "near.md")));
+	assert.ok(!files.some((file) => file.endsWith("own.md")));
 });

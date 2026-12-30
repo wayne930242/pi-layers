@@ -101,7 +101,7 @@ You need a TTSR extension to act on these rules.
 Run `/loads` to list the context files, rules, skills and tools this session has, with paths and sizes but no contents.
 A path rule shows whether its text was already given or still waits for a matching file; rules limited to other roles are listed apart.
 `/loads shell` keeps the lines that contain `shell`.
-Rules in `~/.pi/agent/rules` belong to the extension that applies them, not to pi-layers.
+Rule files that other extensions read, in `.claude/rules`, `.pi/rules` and `~/.pi/agent/rules`, are listed by path; pi-layers cannot tell whether they were applied.
 
 ## Inspect with `/layers`
 

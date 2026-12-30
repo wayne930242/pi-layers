@@ -67,7 +67,7 @@ const realOr = (path: string): string => {
 };
 
 /** Every `.md` below `dir`, sorted, following symlinked folders once. */
-function markdownFiles(dir: string, visited = new Set<string>()): string[] {
+export function markdownFiles(dir: string, visited = new Set<string>()): string[] {
 	const real = realOr(dir);
 	if (visited.has(real)) return [];
 	visited.add(real);

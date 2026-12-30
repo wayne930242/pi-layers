@@ -6,7 +6,7 @@ Notable changes are recorded here in [Keep a Changelog][format] style.
 
 ### Added
 
-- `/loads [word]` shows what this session has loaded: context files and rules with their state, rules left to other roles, skills and tools. It shows names, paths and sizes, never contents.
+- `/loads [word]` shows what this session has loaded: context files and rules with their state, rules left to other roles, rule files of other extensions, skills and tools. It shows names, paths and sizes, never contents.
 
 ## [0.2.0] - 2026-12-30
 
