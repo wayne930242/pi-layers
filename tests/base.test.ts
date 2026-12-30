@@ -20,7 +20,12 @@ const report = async (h: Harness, command = "layers") => {
 };
 function project(t: TestContext, initial: Record<string, string> = {}, inside = false) {
 	const dir = realpathSync(mkdtempSync(join(tmpdir(), "layers old base-")));
-	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const sessions: Harness[] = [];
+	t.after(async () => {
+		// A read still running would write into the folder while it is removed.
+		for (const h of sessions) await h.fire("session_shutdown");
+		rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+	});
 	const main = join(dir, "main"), wt = join(inside ? main : dir, "feature"), trustFile = join(dir, "trust.json");
 	put(trustFile, JSON.stringify({ trusted: [main] }));
 	put(join(main, agents), "ancestor");
@@ -36,7 +41,7 @@ function project(t: TestContext, initial: Record<string, string> = {}, inside = 
 		commit(main);
 		git(main, "update-ref", `refs/remotes/${ref}`, "HEAD");
 	};
-	return { dir, main, wt, trustFile, advance, session: (cwd = wt) => harness(cwd, { trustFile }) };
+	return { dir, main, wt, trustFile, advance, session: (cwd = wt) => { const h = harness(cwd, { trustFile }); sessions.push(h); return h; } };
 }
 
 test("F012 old worktree: start to first prompt, stable until compaction", async (t) => {
@@ -438,28 +443,31 @@ for (const late of [false, true]) test(`F003 slow git: prompt ${late ? "times ou
 	} else await delay(1100);
 	if (late) await report(h);
 	assert.match((await h.prompt([file(wt)])).systemPrompt, /latest/);
-	assertGone(shim);
+	await assertGone(shim);
 });
 
-function assertGone(shim: string) {
-	const pid = Number(readFileSync(shim + ".pid", "utf8"));
+const until = async (done: () => boolean) => { for (let i = 0; i < 250 && !done(); i++) await delay(20); };
+const pidOf = (shim: string) => existsSync(shim + ".pid") ? Number(readFileSync(shim + ".pid", "utf8")) : 0;
+async function assertGone(shim: string) {
+	const pid = pidOf(shim), gone = () => { try { process.kill(pid, 0); return false; } catch { return true; } };
+	assert.ok(pid > 0, "the fake git ran");
+	await until(gone);
 	assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 }
 for (const reason of ["shutdown", "replacement", "guard"]) test(`F010 hung git ends on ${reason}`, async (t) => {
 	const { dir, session } = project(t);
 	const shim = wrapGit(t, dir, 'if [ ! -f "$0.pid" ]; then echo $$ > "$0.pid"; exec sleep 20; fi');
 	const h = session();
+	const start = performance.now();
 	await h.start();
-	await delay(150);
+	await until(() => pidOf(shim) > 0); // a busy computer starts it late
 	if (reason === "guard") {
-		const start = performance.now();
 		await h.prompt();
 		assert.match(await report(h), /timeout; using disk until compaction/);
 		assert.ok(performance.now() - start >= 9000);
 		assert.match(h.notices[0]!.message, /timeout/);
 	} else await h.fire(reason === "shutdown" ? "session_shutdown" : "session_compact");
-	await delay(150);
-	assertGone(shim);
+	await assertGone(shim);
 });
 
 test("F004 inner base-only layer wins over different main text", async (t) => {
