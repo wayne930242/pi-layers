@@ -77,8 +77,9 @@ export function createLayersExtension(options: LayersOptions = {}) {
 			const read = startBases(disk, trusted, options.baseTimeoutMs ?? 1000, (message) => {
 				if (bases === generation) notify?.(`pi-layers: ${message}`, "warning");
 			});
-			if (!read) reportMissing(disk, notify);
-			const generation = read?.then((next) => {
+			if (!read && !compact) reportMissing(disk, notify);
+			const result = read ?? (compact ? Promise.resolve(disk) : undefined);
+			const generation = result?.then((next) => {
 				if (bases !== generation) return;
 				reportMissing(next, notify);
 				// Automatic compaction can continue the old prompt without before_agent_start.
@@ -172,11 +173,6 @@ export function createLayersExtension(options: LayersOptions = {}) {
 			const trusted = ctx.isProjectTrusted();
 			const disk = takeSnapshot(ctx.cwd, { trustFile: options.trustFile ?? defaultTrustFile(), appTrusted: trusted });
 			prepare(disk, trusted, ctx.ui?.notify.bind(ctx.ui), true);
-			if (!bases) {
-				snapshot = disk;
-				rearm();
-				pi.events.emit(RESOLVED_EVENT, view(disk, loaded));
-			}
 		});
 		pi.on("session_tree", rearm);
 

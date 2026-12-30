@@ -259,6 +259,24 @@ test("compaction switches rules only with the next prompt and rereads winning di
 	assert.match(result.systemPrompt, /edited locally/);
 });
 
+test("compaction with no new Git read also stages until the next prompt", async (t) => {
+	const { wt, session, advance, trustFile } = project(t, { [layer]: "{}", [rules + "a.md"]: "active rule" });
+	advance();
+	const h = session();
+	await h.start();
+	const first = await h.prompt([file(wt)]);
+	assert.match(first.systemPrompt, /active rule/);
+	const count = () => h.emitted.filter((e) => e.channel === "pi-layers:resolved").length;
+	const before = count();
+	put(trustFile, '{"trusted":[]}');
+	await h.fire("session_compact");
+	assert.equal(count(), before);
+	const next = await h.prompt([file(wt)]);
+	assert.equal(count(), before + 1);
+	assert.doesNotMatch(next.systemPrompt, /active rule/);
+	assert.match(first.systemPrompt, /latest/);
+});
+
 test("missing-path warnings describe effective, not stale, files", async (t) => {
 	const { main, advance, session } = project(t, { [layer]: '{"context":["arrived.md","absent.md"]}' });
 	put(join(main, "arrived.md"), "new file");
