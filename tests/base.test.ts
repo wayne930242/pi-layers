@@ -642,3 +642,111 @@ test("no Git outside linked sessions; trusted worktree starts Git with safe opti
 	assert.equal(readFileSync(shim + ".calls", "utf8"), calls);
 	assert.equal(h.notices.filter((n) => n.type === "warning").length, 1);
 });
+
+test("LR-F001 a merge in the base runs no merge driver", async (t) => {
+	const { dir, main, wt, session } = project(t, { ".gitattributes": "*.md merge=evil\n", [rules + "x.md"]: "original" });
+	const edit = (text: string) => { put(join(main, rules, "x.md"), text); git(main, "add", "-A"); git(main, "commit", "-qm", text); };
+	git(main, "checkout", "-qb", "side");
+	edit("side");
+	git(main, "checkout", "-q", "main");
+	edit("main");
+	git(main, "merge", "-q", "-s", "ours", "--no-commit", "side");
+	edit("resolved");
+	git(main, "update-ref", "refs/remotes/origin/HEAD", "HEAD");
+	const helper = join(dir, "helper");
+	put(helper, '#!/bin/sh\ntouch "$0.called"\nexit 1\n');
+	chmodSync(helper, 0o755);
+	git(main, "config", "log.diffMerges", "remerge");
+	git(main, "config", "merge.evil.driver", `'${helper}'`);
+	put(join(wt, rules, "x.md"), "mine");
+	const h = session();
+	await h.start();
+	assert.match((await h.prompt([file(wt)])).systemPrompt, /mine/);
+	assert.equal(existsSync(helper + ".called"), false);
+});
+
+for (const how of ["renamed", "renamed with a link", "moved"] as const) test(`LR-F002 the branch's context file loads without its ${how} successor`, async (t) => {
+	const [from, to] = how === "moved" ? [agents, "docs/agents.md"] : ["CLAUDE.md", agents];
+	const { main, wt, session } = project(t, { [layer]: '{"context":["AGENTS.md"]}', [agents]: "BASE-TEXT" });
+	const land = (ref: string) => { commit(main); git(main, "update-ref", ref, "HEAD"); };
+	if (how !== "moved") {
+		git(main, "mv", agents, "CLAUDE.md");
+		land("refs/heads/start");
+		git(wt, "reset", "-q", "--hard", "start");
+	}
+	put(join(main, "docs/keep"), "");
+	git(main, "mv", from, to);
+	if (how === "renamed with a link") symlinkSync(agents, join(main, "CLAUDE.md"));
+	if (how === "moved") put(join(main, layer), '{"context":["docs/agents.md"]}');
+	land("refs/remotes/origin/HEAD");
+	put(join(wt, from), "BRANCH-OWN");
+	const h = session();
+	await h.start();
+	const { systemPrompt } = await h.prompt([file(wt, from)]);
+	assert.match(systemPrompt, /BRANCH-OWN/);
+	assert.doesNotMatch(systemPrompt, /BASE-TEXT/);
+});
+
+test("LR-F003 a rule the branch moved or deleted does not come back under the base's new name", async (t) => {
+	const { main, wt, advance, session } = project(t, { [rules + "a.md"]: "rule a, long enough to be found", [rules + "d.md"]: "rule d, another text of its own", [rules + "k.md"]: "rule k, which nobody on the branch touched" });
+	for (const [a, b] of [["a", "b"], ["d", "e"], ["k", "l"]]) git(main, "mv", `${rules}${a}.md`, `${rules}${b}.md`);
+	put(join(main, rules, "new.md"), "added after the fork, then renamed");
+	commit(main);
+	git(main, "mv", rules + "new.md", rules + "newer.md");
+	advance();
+	git(wt, "mv", rules + "a.md", rules + "c.md");
+	put(join(wt, rules, "c.md"), "branch rule");
+	git(wt, "rm", "-q", rules + "d.md");
+	const h = session();
+	await h.start();
+	const { systemPrompt } = await h.prompt([file(wt)]);
+	assert.match(systemPrompt, /branch rule/);
+	assert.match(systemPrompt, /rule k/);
+	assert.match(systemPrompt, /added after the fork/);
+	assert.doesNotMatch(systemPrompt, /rule a|rule d/);
+});
+
+test("LR-F004 CRLF on disk is no change of the branch", async (t) => {
+	const { main, wt, advance, session } = project(t, { [rules + "x.md"]: "one\ntwo\n", [rules + "same.md"]: "same\ntext\n" });
+	for (const [name, text] of [["x.md", "one\r\ntwo\r\n"], ["same.md", "same\r\ntext\r\n"]] as const) put(join(wt, rules, name), text);
+	put(join(main, rules, "x.md"), "three\n");
+	advance();
+	const h = session();
+	await h.start();
+	const { contextFiles, systemPrompt } = await h.prompt([file(wt)]);
+	assert.match(systemPrompt, /three/);
+	assert.doesNotMatch(systemPrompt, /two/);
+	assert.doesNotMatch(contextFiles.find((f) => f.path.endsWith("same.md"))!.content, /differs/);
+});
+
+test("LR-F005 a main checkout says nothing about a base", async (t) => {
+	const { main, trustFile } = project(t);
+	const h = harness(main, { trustFile }, false);
+	await h.start();
+	assert.doesNotMatch(await report(h), /base not read/);
+});
+
+test("LR-F007 a timeout inside the main checkout keeps only the inner context", async (t) => {
+	const { main, wt, trustFile } = project(t, {}, true);
+	const h = harness(wt, { trustFile, baseTimeoutMs: 0 });
+	await h.start();
+	await report(h);
+	assert.deepEqual((await h.prompt([file(main), file(wt)])).contextFiles, [file(wt)]);
+});
+
+test("LR-F008 one repository's failure is named and leaves the others their base", async (t) => {
+	const fx = buildFixture();
+	t.after(fx.cleanup);
+	const wt = join(fx.umbrella, "worktrees", "service");
+	git(fx.submodule, "worktree", "add", "-qb", "inside", wt);
+	git(fx.submodule, "update-ref", "refs/remotes/origin/HEAD", "HEAD");
+	put(join(fx.umbrella, agents), "umbrella advanced");
+	git(fx.umbrella, "commit", "-qam", "instructions");
+	git(fx.umbrella, "update-ref", "refs/remotes/origin/HEAD", "HEAD");
+	git(fx.umbrella, "reset", "--hard", "HEAD^");
+	wrapGit(t, fx.base, 'case "$PWD $* " in *"/worktrees/service "*" merge-base "*) echo "fatal: boom" >&2; exit 128;; esac');
+	const h = harness(wt, { trustFile: fx.trusted });
+	await h.start();
+	assert.match((await h.prompt([file(fx.umbrella), file(wt)])).systemPrompt, /umbrella advanced/);
+	assert.match(h.notices.map((n) => n.message).join("\n"), /svc.*Git read failed \(.*\); using disk/);
+});

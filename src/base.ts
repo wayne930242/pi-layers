@@ -28,12 +28,16 @@ export interface Instructions {
 	keys: Map<string, string>;
 }
 
+/** Only a session in a linked worktree, or in a submodule of one, reads a base. */
+export function inWorktree(s: Snapshot): boolean {
+	let checkout = checkoutOf(s.resolution.location.physical, realDisk);
+	while (checkout.kind === "submodule") checkout = checkoutOf(dirname(checkout.root), realDisk);
+	return checkout.kind === "linked";
+}
+
 function repositories(s: Snapshot, appTrusted: boolean): Repository[] {
 	const { location, app } = s.resolution;
-	if (!appTrusted || !app || s.untrusted.some((l) => l.root === app.root)) return [];
-	let checkout = checkoutOf(location.physical, realDisk);
-	while (checkout.kind === "submodule") checkout = checkoutOf(dirname(checkout.root), realDisk);
-	if (checkout.kind !== "linked") return [];
+	if (!appTrusted || !app || s.untrusted.some((l) => l.root === app.root) || !inWorktree(s)) return [];
 	const repos = new Map<string, Repository>();
 	const physicalChain = new Set(ancestors(location.physical));
 	const seen = new Set<string>();
@@ -74,6 +78,88 @@ async function instructionsFor(root: string, disk: Layer | undefined, tree: Base
 
 const scope = (layer: Layer) => [...layer.config.context, ...layer.config.rules].map((name) => join(layer.root, name.split("/")[0]!));
 
+interface RepositoryRead extends Omit<Instructions, "status"> {
+	sha: string;
+	layers: Map<string, Layer>;
+	rules: Map<string, Map<string, Instruction>>;
+}
+
+/** What one repository's base gives, or why it gives nothing. */
+async function readRepository(s: Snapshot, repo: Repository, ref: string, signal: AbortSignal): Promise<RepositoryRead | string> {
+	const tree = await openTree(repo.root, ref, signal);
+	if (typeof tree === "string") return tree;
+	const disk = new Map(s.resolution.layers.map((l) => [l.root, l]));
+	const out: RepositoryRead = { sha: tree.sha, folders: new Map(), context: new Map(), keys: new Map(), layers: new Map(), rules: new Map() };
+	function content(path: string, file: Instruction) {
+		out.keys.set(path, file.key);
+		return (file.version ?? "") + file.text;
+	}
+	try {
+		const dirs = new Set(repo.app ? DEFAULT_RULES.map((dir) => join(repo.root, dir)) : []);
+		await tree.include([
+			...repo.folders.flatMap((dir) => names.map((name) => join(dir, name))),
+			...repo.candidates.map((root) => join(root, ".pi")),
+			...s.trusted.filter((layer) => repo.candidates.includes(layer.root)).flatMap(scope),
+			...(repo.app ? [join(repo.root, ".agents")] : []),
+		]);
+		for (const root of repo.candidates) {
+			const layer = await instructionsFor(root, disk.get(root), tree, s.resolution.location.physical);
+			if (typeof layer === "string") return layer;
+			if (layer) out.layers.set(root, layer);
+		}
+		await tree.include([...out.layers.values()].flatMap(scope));
+		const fromDisk = new Set<string>();
+		for (const dir of repo.folders) {
+			const paths = names.map((name) => join(dir, name));
+			let onDisk = realDisk.kind(paths[0]!) === "file";
+			for (const path of paths) onDisk ||= await tree.changed(path);
+			if (onDisk) fromDisk.add(dir);
+			out.folders.set(dir, undefined);
+			for (const path of paths) {
+				const text = onDisk ? realDisk.read(path) : undefined;
+				const file = onDisk ? undefined : await tree.read(path);
+				if (text === undefined && (!file || file.dropped)) continue;
+				out.folders.set(dir, { path, content: file ? content(path, file) : text! });
+				break;
+			}
+		}
+		const contexts = new Map<string, Instruction>();
+		for (const { root, config } of out.layers.values()) {
+			for (const name of config.context) {
+				const path = join(root, name), dir = dirname(path);
+				if (!config.declared.includes("context") && repo.folders.includes(dir)) {
+					// The default AGENTS.md must not undo pi's choice of an override or sibling.
+					const selected = out.folders.get(dir);
+					out.context.set(path, selected?.path === path ? selected.content : undefined);
+					continue;
+				}
+				// The branch's own file and the base's successor of it must not load together.
+				const native = fromDisk.has(dir) && names.includes(basename(path));
+				const file = native ? undefined : await tree.read(path);
+				if (file) contexts.set(path, file);
+				else out.context.set(path, native ? realDisk.read(path) : undefined);
+			}
+			for (const name of config.rules) dirs.add(join(root, name));
+		}
+		for (const dir of dirs) out.rules.set(dir, await tree.markdown(dir));
+		// Suppress a rename when the old branch file contributes, or when the branch dropped it.
+		const groups = [contexts, ...out.rules.values()];
+		const loaded = new Set([
+			...groups.flatMap((group) => [...group.values()].map((file) => file.key)),
+			...[...out.folders.values()].flatMap((file) => file ? [physical(file.path)] : []),
+		]);
+		for (const group of groups) for (const [path, file] of group) {
+			if (!file.dropped && (!file.from || !loaded.has(physical(file.from)))) continue;
+			group.delete(path);
+			if (group === contexts) out.context.set(path, undefined);
+		}
+		for (const [path, file] of contexts) out.context.set(path, content(path, file));
+		return out;
+	} finally {
+		tree.close();
+	}
+}
+
 async function resolveBases(s: Snapshot, repos: Repository[], signal: AbortSignal): Promise<Snapshot> {
 	const instructions: Instructions = { status: [], folders: new Map(), context: new Map(), keys: new Map() };
 	const layers = new Map(s.resolution.layers.map((l) => [l.root, l]));
@@ -83,73 +169,20 @@ async function resolveBases(s: Snapshot, repos: Repository[], signal: AbortSigna
 		const ref = configured ?? "origin/HEAD";
 		const label = `${repo.logical}: ${ref} (${configured ? "configured" : "default"})`;
 		for (const dir of repo.outer) instructions.folders.set(dir, undefined);
-		const tree = await openTree(repo.root, ref, signal);
-		if (typeof tree === "string") return `${label}: ${tree}; using disk`;
-		const treeSha = tree.sha.slice(0, 7);
-		function content(path: string, file: Instruction) {
-			instructions.keys.set(path, file.key);
-			return (file.version ?? "") + file.text;
-		}
 		try {
-			const dirs = new Set(repo.app ? DEFAULT_RULES.map((dir) => join(repo.root, dir)) : []);
-			await tree.include([
-				...repo.folders.flatMap((dir) => names.map((name) => join(dir, name))),
-				...repo.candidates.map((root) => join(root, ".pi")),
-				...s.trusted.filter((layer) => repo.candidates.includes(layer.root)).flatMap(scope),
-				...(repo.app ? [join(repo.root, ".agents")] : []),
-			]);
-			// Validate the entire repository before publishing any of its replacements.
-			const effective: Layer[] = [];
-			for (const root of repo.candidates) {
-				const layer = await instructionsFor(root, layers.get(root), tree, s.resolution.location.physical);
-				if (typeof layer === "string") return `${label}: ${layer}; using disk`;
-				if (layer) effective.push(layer);
-			}
-			await tree.include(effective.flatMap(scope));
-			for (const dir of repo.folders) {
-				const paths = names.map((name) => join(dir, name));
-				let onDisk = realDisk.kind(paths[0]!) === "file";
-				for (const path of paths) onDisk ||= await tree.changed(path);
-				instructions.folders.set(dir, undefined);
-				for (const path of paths) {
-					const text = onDisk ? realDisk.read(path) : undefined;
-					const file = onDisk ? undefined : await tree.read(path);
-					if (text === undefined && !file) continue;
-					instructions.folders.set(dir, { path, content: file ? content(path, file) : text! });
-					break;
-				}
-			}
-			const contexts = new Map<string, Instruction>();
-			for (const layer of effective) {
-				const { root, config } = layer;
-				layers.set(root, layer);
-				for (const name of config.context) {
-					const path = join(root, name), dir = dirname(path);
-					if (!config.declared.includes("context") && repo.folders.includes(dir)) {
-						// The default AGENTS.md must not undo pi's choice of an override or sibling.
-						const selected = instructions.folders.get(dir);
-						instructions.context.set(path, selected?.path === path ? selected.content : undefined);
-						continue;
-					}
-					const file = await tree.read(path);
-					if (file) contexts.set(path, file);
-					else instructions.context.set(path, undefined);
-				}
-				for (const name of config.rules) dirs.add(join(root, name));
-			}
-			for (const dir of dirs) rules.set(dir, await tree.markdown(dir));
-			// Suppress a rename only when the old branch file actually contributes.
-			const groups = [contexts, ...[...dirs].map((dir) => rules.get(dir)!)];
-			const loaded = new Set(groups.flatMap((group) => [...group.values()].map((file) => file.key)));
-			for (const group of groups) for (const [path, file] of group) {
-				if (!file.from || !loaded.has(physical(file.from))) continue;
-				group.delete(path);
-				if (group === contexts) instructions.context.set(path, undefined);
-			}
-			for (const [path, file] of contexts) instructions.context.set(path, content(path, file));
-			return `${label} at ${treeSha}`;
-		} finally {
-			tree.close();
+			const read = await readRepository(s, repo, ref, signal);
+			if (typeof read === "string") return `${label}: ${read}; using disk`;
+			// Published together, so a repository whose read fails keeps its disk files alone.
+			for (const [path, file] of read.folders) instructions.folders.set(path, file);
+			for (const [path, text] of read.context) instructions.context.set(path, text);
+			for (const [path, key] of read.keys) instructions.keys.set(path, key);
+			for (const [root, layer] of read.layers) layers.set(root, layer);
+			for (const [dir, files] of read.rules) rules.set(dir, files);
+			return `${label} at ${read.sha.slice(0, 7)}`;
+		} catch (error) {
+			if (signal.aborted) throw error;
+			const { stderr, message } = error as Error & { stderr?: string };
+			return `${label}: Git read failed (${(stderr || message).trim().split("\n")[0]!.slice(0, 120)}); using disk`;
 		}
 	}));
 	const ordered = innerLayers(layerCandidates(s.resolution.location.physical).flatMap((root) => layers.get(root) ?? []));
@@ -173,7 +206,7 @@ export function startBases(s: Snapshot, appTrusted: boolean, controller: AbortCo
 	return resolveBases(s, repos, controller.signal).catch(() => {
 		const reason = controller.signal.aborted ? "timeout" : "Git read failed";
 		controller.abort();
-		return { ...s, instructions: { status: [`${reason}; using disk until compaction`], folders: new Map(), context: new Map(), keys: new Map() } };
+		return { ...s, instructions: { status: [`${reason}; using disk until compaction`], folders: new Map(repos.flatMap((repo) => repo.outer.map((dir) => [dir, undefined] as const))), context: new Map(), keys: new Map() } };
 	}).finally(() => clearTimeout(timer));
 }
 

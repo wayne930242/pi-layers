@@ -21,6 +21,10 @@ Notable changes are recorded here in [Keep a Changelog][format] style.
 - Disabling native context discovery preserves layer context and updates existing native entries, including in options retained for a forced prompt.
 - Nested worktrees use the inner checkout’s instructions, explicit context files load independently, and renamed instructions survive changes to the layer’s paths.
 - Git reads ignore inherited repository variables, disable external helpers and no longer require the `--no-lazy-fetch` option.
+- `log.diffMerges` in a Git configuration no longer runs a merge driver during a base read.
+- A context file the branch changed no longer loads beside the base's renamed copy of it, and a rule the branch moved or deleted does not return under the base's new name.
+- CRLF line endings written by `core.autocrlf` no longer count as a change of the branch.
+- A failed Git read names its repository and reason and leaves the others their base. `/layers` mentions a skipped base only in linked worktrees.
 
 ## [0.3.0] - 2026-12-30
 

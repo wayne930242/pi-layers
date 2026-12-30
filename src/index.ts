@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { replaceContext, startBases } from "./base.ts";
+import { inWorktree, replaceContext, startBases } from "./base.ts";
 import { type ContextFile, layerContextFiles, nativeContextFiles } from "./context.ts";
 import { expandHome, physical } from "./disk.ts";
 import { describeLoads, otherRuleFiles } from "./loads.ts";
@@ -214,7 +214,7 @@ export function createLayersExtension(options: LayersOptions = {}) {
 				await current(ctx.cwd, ctx);
 				await bases;
 				const untrusted = !ctx.isProjectTrusted() || snapshot!.untrusted.some((layer) => layer.root === snapshot!.resolution.app?.root);
-				const skipped = untrusted ? "\n  base not read: project not trusted; using disk." : "";
+				const skipped = untrusted && inWorktree(snapshot!) ? "\n  base not read: project not trusted; using disk." : "";
 				const upcoming = staged?.instructions?.status.map((status) => `\n  base (next prompt) ${status}`).join("") ?? "";
 				ctx.ui.notify(describe(snapshot!, loaded) + skipped + upcoming + (legacy ? "\nThis pi keeps native context files from disk." : ""), "info");
 			},

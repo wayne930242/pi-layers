@@ -86,7 +86,7 @@ Pi-layers never fetches and refreshes the base only at session start, on a folde
 The first prompt waits up to one second for the background read, then warns and uses disk files.
 If the read finishes later, the next prompt uses the base.
 A read that fails or takes ten seconds leaves the session on disk until the next refresh.
-An invalid base `layer.json` sends only its own repository back to disk.
+An invalid base `layer.json` or a failed Git read sends only its own repository back to disk.
 
 ## Write rules
 

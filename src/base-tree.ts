@@ -8,13 +8,16 @@ import { physical, realDisk, under } from "./disk.ts";
 const run = promisify(execFile);
 // Only inspect objects (never checkout, smudge or convert). Disable configured
 // helpers even for plumbing, and deny transports on Git without lazy-fetch control.
-const flags = ["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "log.showSignature=false", "-c", "diff.submodule=short"];
+// `log.diffMerges=remerge` would run a merge driver, and `cc` prints other records.
+const flags = ["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "log.showSignature=false", "-c", "log.diffMerges=separate", "-c", "log.follow=false", "-c", "diff.submodule=short"];
 function gitOptions(cwd: string, signal: AbortSignal) {
 	const inherited = Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key));
 	const env = { ...Object.fromEntries(inherited), GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_OPTIONAL_LOCKS: "0" };
 	return { cwd, signal, env, killSignal: "SIGKILL" as const };
 }
 const diffFlags = ["--no-ext-diff", "--no-textconv", "--no-abbrev", "--raw", "-z"];
+
+const unix = (text: string) => text.replaceAll("\r\n", "\n");
 
 interface Entry {
 	mode: string;
@@ -88,6 +91,8 @@ export interface Instruction {
 	key: string;
 	base: boolean;
 	from?: string;
+	/** Neither the renamed file nor its new name is on the branch's disk: the branch deleted or moved it. */
+	dropped?: boolean;
 	version?: string;
 }
 
@@ -175,14 +180,16 @@ export async function openTree(root: string, ref: string, signal: AbortSignal): 
 		// the spelling on disk counts as an untracked file.
 		if (stat && !original.has(name) && /^(AGENTS|CLAUDE)\.md$/i.test(basename(path)) && !readdirSync(dirname(path)).includes(basename(path))) return false;
 		const text = stat?.isSymbolicLink() ? readlinkSync(path) : realDisk.read(path);
-		const oid = text === undefined ? undefined : createHash(sha.length === 64 ? "sha256" : "sha1").update(`blob ${Buffer.byteLength(text)}\0`).update(text).digest("hex");
+		const hash = (body: string) => createHash(sha.length === 64 ? "sha256" : "sha1").update(`blob ${Buffer.byteLength(body)}\0`).update(body).digest("hex");
 		const mode = stat?.isSymbolicLink() ? "120000" : stat && (stat.mode & 0o111) ? "100755" : "100644";
 		const entry = original.get(name);
-		let own = entry?.oid !== oid || (entry !== undefined && entry.mode !== mode);
+		// Git may write CRLF to disk for a blob with LF (core.autocrlf): line endings alone are no change.
+		const versions = text === undefined ? [""] : [text, ...(text.includes("\r\n") ? [unix(text)] : [])].map((body) => `${mode}:${hash(body)}`);
+		let own = !versions.includes(entry ? `${entry.mode}:${entry.oid}` : "");
 		// Only versions introduced after the fork count. A deletion is a version too.
 		if (own && fork !== sha) {
 			await scanHistory();
-			own = !history.get(name)?.has(oid ? `${mode}:${oid}` : "");
+			own = !versions.some((version) => history.get(name)?.has(version));
 		}
 		decisions.set(name, own);
 		return own;
@@ -221,8 +228,11 @@ export async function openTree(root: string, ref: string, signal: AbortSignal): 
 		const text = found.disk ? realDisk.read(key) : entry ? await blob(entry.oid) : undefined;
 		if (text === undefined) return;
 		if (found.disk) return { text, key: physical(key), base: false };
-		const version = text !== realDisk.read(path) ? `Version of ${ref} at ${sha.slice(0, 7)}; the copy on disk differs.\n` : undefined;
-		return { text, key, base: true, version, from: from && !current(from) ? join(root, from) : undefined };
+		const disk = realDisk.read(path);
+		const version = disk === undefined || unix(text) !== unix(disk) ? `Version of ${ref} at ${sha.slice(0, 7)}; the copy on disk differs.\n` : undefined;
+		const source = from && !current(from) ? join(root, from) : undefined;
+		const dropped = source !== undefined && original.has(from!) && !diskEntry(source) && !diskEntry(key);
+		return { text, key, base: true, version, from: source, dropped };
 	}
 	async function markdown(dir: string) {
 		const files = new Map<string, Instruction>(), seen = new Set<string>();
