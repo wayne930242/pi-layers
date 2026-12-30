@@ -15,7 +15,7 @@ function gitOptions(cwd: string, signal: AbortSignal) {
 	const env = { ...Object.fromEntries(inherited), GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_OPTIONAL_LOCKS: "0" };
 	return { cwd, signal, env, killSignal: "SIGKILL" as const };
 }
-const diffFlags = ["--no-ext-diff", "--no-textconv", "--no-abbrev", "--raw", "-z"];
+const diffFlags = ["--no-ext-diff", "--no-textconv", "--no-abbrev", "--no-renames", "--raw", "-z"];
 
 const unix = (text: string) => text.replaceAll("\r\n", "\n");
 
@@ -26,7 +26,6 @@ interface Entry {
 
 interface Change {
 	after?: Entry;
-	from?: string;
 }
 
 function diskEntry(path: string) {
@@ -42,13 +41,10 @@ function diskEntry(path: string) {
 function* changes(raw: string): Generator<[string, Change]> {
 	const fields = raw.split("\0");
 	for (let i = 0; i < fields.length - 1;) {
-		const [, newMode, , newId, status] = fields[i++]!.trim().slice(1).split(" ");
+		const [, newMode, , newId] = fields[i++]!.trim().slice(1).split(" ");
 		const path = fields[i++]!;
 		const after = newMode === "000000" ? undefined : { mode: newMode!, oid: newId! };
-		if (status?.startsWith("R")) {
-			yield [path, {}];
-			yield [fields[i++]!, { after, from: path }];
-		} else yield [path, { after }];
+		yield [path, { after }];
 	}
 }
 
@@ -90,9 +86,6 @@ export interface Instruction {
 	/** Canonical identity, including links that exist only in the base. */
 	key: string;
 	base: boolean;
-	from?: string;
-	/** Neither the renamed file nor its new name is on the branch's disk: the branch deleted or moved it. */
-	dropped?: boolean;
 	version?: string;
 }
 
@@ -102,6 +95,8 @@ export interface BaseTree {
 	read(path: string): Promise<Instruction | undefined>;
 	changed(path: string): Promise<boolean>;
 	markdown(dir: string): Promise<Map<string, Instruction>>;
+	/** Asked after the reads: an instruction file the branch changed and the base moved or removed. Which text succeeds it is a guess, so none is made. */
+	conflict(files: string[], dirs: string[]): Promise<string | undefined>;
 	close(): void;
 }
 
@@ -122,7 +117,6 @@ export async function openTree(root: string, ref: string, signal: AbortSignal): 
 	const rel = (path: string) => relative(root, path).split(sep).join("/");
 	const original = new Map<string, Entry>(), delta = new Map<string, Change>();
 	const added = new Map<string, Set<string>>(), indexed = new Set<string>();
-	let hasDeletion = false;
 	// Start with just instruction paths. A new layer config or link can extend the
 	// index, without walking the repository's source tree on every startup.
 	async function include(paths: string[]) {
@@ -131,7 +125,7 @@ export async function openTree(root: string, ref: string, signal: AbortSignal): 
 		const specs = extra.map((path) => rel(path) || ".");
 		const [listing, raw] = await Promise.all([
 			git("ls-tree", "-rz", fork, "--", ...specs),
-			fork === sha ? "" : git("diff-tree", ...diffFlags, "--no-commit-id", "-r", "-M", fork, sha, "--", ...specs),
+			fork === sha ? "" : git("diff-tree", ...diffFlags, "--no-commit-id", "-r", fork, sha, "--", ...specs),
 		]);
 		for (const path of extra) indexed.add(path);
 		for (const line of listing.split("\0")) {
@@ -141,10 +135,7 @@ export async function openTree(root: string, ref: string, signal: AbortSignal): 
 		}
 		for (const [path, change] of changes(raw)) {
 			delta.set(path, change);
-			if (!change.after) {
-				hasDeletion = true;
-				continue;
-			}
+			if (!change.after) continue;
 			let dir = root;
 			for (const part of path.split("/")) {
 				if (!added.has(dir)) added.set(dir, new Set());
@@ -159,16 +150,14 @@ export async function openTree(root: string, ref: string, signal: AbortSignal): 
 	const decisions = new Map<string, boolean>();
 	const history = new Map<string, Set<string>>();
 	let scanned = 0;
-	const renamed = new Map<string, string>();
 	async function scanHistory() {
 		if (scanned < indexed.size) {
 			const paths = [...indexed].slice(scanned).map((path) => rel(path) || ".");
 			scanned = indexed.size;
-			const versions = await git("log", ...diffFlags, "--format=", "-M", "--reverse", "--full-history", "-m", `${fork}..${sha}`, "--", ...paths);
-			for (const [path, { after, from }] of changes(versions)) {
+			const versions = await git("log", ...diffFlags, "--format=", "--reverse", "--full-history", "-m", `${fork}..${sha}`, "--", ...paths);
+			for (const [path, { after }] of changes(versions)) {
 				if (!history.has(path)) history.set(path, new Set());
 				history.get(path)!.add(after ? `${after.mode}:${after.oid}` : "");
-				if (from) renamed.set(path, renamed.get(from) ?? from);
 			}
 		}
 	}
@@ -222,17 +211,12 @@ export async function openTree(root: string, ref: string, signal: AbortSignal): 
 		const found = await locate(path);
 		if (!found) return;
 		const key = found.path, name = rel(key), entry = current(name);
-		// A later rewrite can hide the rename from the endpoint diff.
-		if (!found.disk && entry && !original.has(name) && !delta.get(name)?.from && hasDeletion) await scanHistory();
-		const from = delta.get(name)?.from ?? renamed.get(name);
 		const text = found.disk ? realDisk.read(key) : entry ? await blob(entry.oid) : undefined;
 		if (text === undefined) return;
 		if (found.disk) return { text, key: physical(key), base: false };
 		const disk = realDisk.read(path);
 		const version = disk === undefined || unix(text) !== unix(disk) ? `Version of ${ref} at ${sha.slice(0, 7)}; the copy on disk differs.\n` : undefined;
-		const source = from && !current(from) ? join(root, from) : undefined;
-		const dropped = source !== undefined && original.has(from!) && !diskEntry(source) && !diskEntry(key);
-		return { text, key, base: true, version, from: source, dropped };
+		return { text, key, base: true, version };
 	}
 	async function markdown(dir: string) {
 		const files = new Map<string, Instruction>(), seen = new Set<string>();
@@ -258,5 +242,28 @@ export async function openTree(root: string, ref: string, signal: AbortSignal): 
 		await walk(dir);
 		return files;
 	}
-	return { sha, include, read, changed, markdown, close: () => blobs?.close() };
+	async function conflict(files: string[], dirs: string[]) {
+		// A linked rule folder is listed under its own name, its files under the target's.
+		const folders = new Set(dirs);
+		for (const dir of dirs) {
+			folders.add(physical(dir));
+			const found = await locate(dir);
+			if (found) folders.add(found.path);
+		}
+		const listed = new Set(files);
+		const counts = (path: string) => listed.has(path) || (path.endsWith(".md") && [...folders].some((dir) => under(path, dir)));
+		const isLink = (entry: Entry | undefined) => entry?.mode === "120000";
+		let gone: string | undefined;
+		for (const name of new Set([...delta.keys(), ...history.keys()])) {
+			const path = join(root, name), entry = current(name), stat = diskEntry(path);
+			if (!counts(path) || (entry && (!stat || isLink(entry) === stat.isSymbolicLink()))) continue;
+			// A file the base added and moved since the fork was never the branch's.
+			if (!stat) gone ??= original.has(name) ? name : undefined;
+			else if (await changed(path)) return name;
+		}
+		// Gone on both sides: agreed, unless the branch has an instruction file of its own that may be the same one under another name.
+		if (gone) for (const [name, own] of decisions) if (own && !original.has(name) && !current(name) && diskEntry(join(root, name)) && counts(join(root, name))) return gone;
+		return undefined;
+	}
+	return { sha, include, read, changed, markdown, conflict, close: () => blobs?.close() };
 }

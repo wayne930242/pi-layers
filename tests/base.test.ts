@@ -14,6 +14,8 @@ const commit = (root: string) => {
 	git(root, "add", "-A");
 	git(root, "commit", "-qm", "instructions");
 };
+/** The whole repository stays on disk, and the session is told why. */
+const staysOnDisk = (h: Harness, name: string) => assert.match(h.notices.map((n) => n.message).join("\n"), new RegExp(`this branch changed ${name.replaceAll(".", "\\.")}, which the base moved or removed.*; using disk`));
 const report = async (h: Harness, command = "layers") => {
 	await h.run(command);
 	return h.notices.at(-1)!.message;
@@ -87,17 +89,16 @@ for (const kind of ["committed", "dirty", "ignored", "untracked", "restored", "s
 	});
 }
 
-test("rename on base does not duplicate a branch rule", async (t) => {
+test("a rule the branch changed and the base renamed: the repository stays on disk", async (t) => {
 	const { main, wt, advance, session } = project(t, { [rules + "a.md"]: "original" });
 	git(main, "mv", rules + "a.md", rules + "b.md");
 	advance();
 	put(join(wt, rules, "a.md"), "branch");
 	const h = session();
 	await h.start();
-	const { systemPrompt } = await h.prompt([file(wt)]);
-	assert.match(systemPrompt, /latest/);
-	assert.match(systemPrompt, /branch/);
-	assert.doesNotMatch(systemPrompt, /original|b\.md/);
+	const { contextFiles } = await h.prompt([file(wt)]);
+	assert.deepEqual(contextFiles.map((f) => f.content), ["old", "branch"]);
+	staysOnDisk(h, rules + "a.md");
 });
 
 test("folder order: add, delete, rename and override; /loads uses the last prompt", async (t) => {
@@ -214,24 +215,25 @@ test("escaping link uses original disk file; base-only aliases do not repeat", a
 	assert.equal(result.systemPrompt.split("alias body").length, 2);
 });
 
-test("rename then rewrite keeps a changed source; landing requires matching file type", async (t) => {
-	const { main, wt, advance, session } = project(t, { [rules + "a.md"]: "a", [rules + "type.md"]: "was regular" });
-	git(main, "mv", rules + "a.md", rules + "b.md");
-	commit(main);
-	put(join(main, rules, "b.md"), "rewritten");
-	git(main, "rm", rules + "type.md");
-	symlinkSync("dest", join(main, rules, "type.md"));
-	put(join(main, rules, "dest"), "wrong type");
+for (const how of ["renamed and rewritten", "made a link"]) test(`a changed rule the base ${how} stays on disk`, async (t) => {
+	const { main, wt, advance, session } = project(t, { [rules + "a.md"]: "a" });
+	if (how === "made a link") {
+		git(main, "rm", rules + "a.md");
+		put(join(main, rules, "dest"), "BASE-TEXT");
+		symlinkSync("dest", join(main, rules, "a.md"));
+	} else {
+		git(main, "mv", rules + "a.md", rules + "b.md");
+		commit(main);
+		put(join(main, rules, "b.md"), "BASE-TEXT");
+	}
 	advance();
-	put(join(wt, rules, "type.md"), "dest");
 	put(join(wt, rules, "a.md"), "my rule");
 	const h = session();
 	await h.start();
 	const { systemPrompt } = await h.prompt([file(wt)]);
-	assert.match(systemPrompt, /latest/);
 	assert.match(systemPrompt, /my rule/);
-	assert.match(systemPrompt, /dest/);
-	assert.doesNotMatch(systemPrompt, /wrong type|rewritten/);
+	assert.doesNotMatch(systemPrompt, /BASE-TEXT|latest/);
+	staysOnDisk(h, rules + "a.md");
 });
 
 test("SDK-disabled native discovery keeps layer context and disk scanners retain their directories", async (t) => {
@@ -525,26 +527,26 @@ test("F006 explicit native siblings both load", async (t) => {
 	assert.deepEqual(h.notices, []);
 });
 
-test("F007 renamed context and moved rules remain when old paths leave scope", async (t) => {
+test("F007 files the branch changed load, not their successors, also when the base no longer lists their paths", async (t) => {
 	const { wt, main, advance, session } = project(t, { [layer]: '{"context":["docs/a"],"rules":["policy/a"]}', "docs/a": "document", "policy/a/x.md": "policy body" });
 	for (const path of ["docs", "policy"]) git(main, "mv", `${path}/a`, `${path}/b`);
 	put(join(main, layer), '{"context":["docs/b"],"rules":["policy/b"]}');
 	advance();
-	for (const path of ["docs/a", "policy/a/x.md"]) put(join(wt, path), "branch");
+	for (const path of ["docs/a", "policy/a/x.md"]) put(join(wt, path), `branch ${path}`);
 	const h = session();
 	await h.start();
-	assert.match((await h.prompt([file(wt)])).systemPrompt, /document[^]*policy body/);
-	assert.deepEqual(h.notices, []);
+	const { systemPrompt } = await h.prompt([file(wt)]);
+	assert.match(systemPrompt, /branch docs\/a[^]*branch policy\/a\/x\.md/);
+	assert.doesNotMatch(systemPrompt, /document|policy body/);
 });
 
-test("F007 linked rule folder and explicit context do not restore suppressed renames", async (t) => {
+test("F007 a linked rule folder: the changed rule loads without its successor", async (t) => {
 	const { wt, main, advance, session } = project(t, { [layer]: '{"context":["docs/a","docs/b"],"rules":["policy"]}', "docs/a": "original doc", "docs/rules/a.md": "original rule" });
-	symlinkSync("docs/rules", join(main, "policy"));
+	for (const root of [main, wt]) symlinkSync("docs/rules", join(root, "policy"));
 	git(main, "mv", "docs/a", "docs/b");
 	git(main, "mv", "docs/rules/a.md", "docs/rules/b.md");
 	advance();
 	put(join(wt, "docs/a"), "own doc");
-	put(join(wt, "docs/b"), "original doc");
 	put(join(wt, "docs/rules/a.md"), "own rule");
 	const h = session();
 	await h.start();
@@ -687,23 +689,104 @@ for (const how of ["renamed", "renamed with a link", "moved"] as const) test(`LR
 	assert.doesNotMatch(systemPrompt, /BASE-TEXT/);
 });
 
-test("LR-F003 a rule the branch moved or deleted does not come back under the base's new name", async (t) => {
-	const { main, wt, advance, session } = project(t, { [rules + "a.md"]: "rule a, long enough to be found", [rules + "d.md"]: "rule d, another text of its own", [rules + "k.md"]: "rule k, which nobody on the branch touched" });
-	for (const [a, b] of [["a", "b"], ["d", "e"], ["k", "l"]]) git(main, "mv", `${rules}${a}.md`, `${rules}${b}.md`);
-	put(join(main, rules, "new.md"), "added after the fork, then renamed");
-	commit(main);
-	git(main, "mv", rules + "new.md", rules + "newer.md");
+test("LR-F003 a rule the branch moved and the base renamed: the repository stays on disk", async (t) => {
+	const { main, wt, advance, session } = project(t, { [rules + "a.md"]: "rule a" });
+	git(main, "mv", rules + "a.md", rules + "b.md");
 	advance();
 	git(wt, "mv", rules + "a.md", rules + "c.md");
 	put(join(wt, rules, "c.md"), "branch rule");
-	git(wt, "rm", "-q", rules + "d.md");
 	const h = session();
 	await h.start();
 	const { systemPrompt } = await h.prompt([file(wt)]);
 	assert.match(systemPrompt, /branch rule/);
-	assert.match(systemPrompt, /rule k/);
-	assert.match(systemPrompt, /added after the fork/);
-	assert.doesNotMatch(systemPrompt, /rule a|rule d/);
+	assert.doesNotMatch(systemPrompt, /rule a|latest/);
+	staysOnDisk(h, rules + "a.md");
+});
+
+test("renames the branch has no part in are read from the base", async (t) => {
+	const { main, wt, advance, session } = project(t, { [rules + "k.md"]: "rule k", "docs/other.md": "no instruction" });
+	git(main, "mv", rules + "k.md", rules + "l.md");
+	git(main, "rm", "docs/other.md");
+	put(join(main, rules, "new.md"), "added after the fork, then renamed");
+	commit(main);
+	git(main, "mv", rules + "new.md", rules + "newer.md");
+	advance();
+	put(join(wt, "docs/other.md"), "the branch's work");
+	put(join(wt, rules, "own.md"), "own rule");
+	const h = session();
+	await h.start();
+	const { systemPrompt } = await h.prompt([file(wt)]);
+	for (const text of [/latest/, /rule k/, /added after the fork/, /own rule/]) assert.match(systemPrompt, text);
+	assert.equal(systemPrompt.match(/rule k/g)?.length, 1);
+	assert.deepEqual(h.notices, []);
+});
+
+for (const edited of [false, true]) test(`C3-F001 the branch's own rename landed, then the base renamed it again (edited since: ${edited})`, async (t) => {
+	// Alike enough that git calls each step a rename.
+	const { main, wt, advance, session } = project(t, { [rules + "a.md"]: "one\ntwo\nthree\nfour\nfive\n" });
+	for (const root of [main, wt]) git(root, "mv", rules + "a.md", rules + "b.md");
+	commit(wt);
+	advance("landed");
+	git(main, "mv", rules + "b.md", rules + "c.md");
+	put(join(main, rules, "c.md"), "one\ntwo\nthree\nfour\nfive\nBASE-TEXT\n");
+	advance();
+	if (edited) put(join(wt, rules, "b.md"), "branch rule");
+	const h = session();
+	await h.start();
+	const { systemPrompt } = await h.prompt([file(wt)]);
+	assert.match(systemPrompt, edited ? /branch rule/ : /latest[^]*BASE-TEXT/);
+	assert.doesNotMatch(systemPrompt, edited ? /BASE-TEXT/ : /branch rule/);
+	if (edited) staysOnDisk(h, rules + "b.md");
+});
+
+test("C3-F001 a deletion that landed hides no later rule", async (t) => {
+	const { main, wt, advance, session } = project(t, { [rules + "d.md"]: "one\ntwo\nthree\nfour\nfive\n" });
+	for (const root of [main, wt]) git(root, "rm", "-q", rules + "d.md");
+	commit(wt);
+	advance("landed");
+	put(join(main, rules, "e.md"), "one\ntwo\nthree\nfour\nfive\nwith some texts\n");
+	advance();
+	const h = session();
+	await h.start();
+	assert.match((await h.prompt([file(wt)])).systemPrompt, /latest[^]*with some texts/);
+	assert.deepEqual(h.notices, []);
+});
+
+for (const [from, to, config] of [
+	[agents, "docs/a.md", '{"context":["docs/a.md"]}'],
+	[rules + "a.md", "guides/a.md", '{"rules":["guides"]}'],
+	["sub/AGENTS.md", agents, ""],
+	[agents, "sub/AGENTS.md", ""],
+	[rules + "a.md", agents, ""],
+] as const) test(`C3-F002 the branch changed ${from}, the base moved it to ${to}`, async (t) => {
+	const { main, wt, advance, session } = project(t, { [from]: "BASE-TEXT, long enough to be found again", "sub/keep": "" });
+	if (to !== agents) git(main, "mv", from, (put(join(main, to), ""), rmSync(join(main, to)), to));
+	else git(main, "mv", "-f", from, to);
+	if (config) put(join(main, layer), config);
+	commit(main);
+	git(main, "update-ref", "refs/remotes/origin/HEAD", "HEAD");
+	void advance;
+	put(join(wt, from), "BRANCH-OWN");
+	const h = session(join(wt, "sub"));
+	await h.start();
+	const native = [agents, "sub/AGENTS.md"].filter((name) => existsSync(join(wt, name))).map((name) => file(wt, name));
+	const { systemPrompt } = await h.prompt(native);
+	assert.match(systemPrompt, /BRANCH-OWN/);
+	assert.doesNotMatch(systemPrompt, /BASE-TEXT/);
+	staysOnDisk(h, from);
+});
+
+test("C3-F003 a listed native file the branch left alone is read from the base beside a changed sibling", async (t) => {
+	const { main, wt, advance, session } = project(t, { [layer]: '{"context":["AGENTS.md"]}' });
+	put(join(main, "CLAUDE.md"), "added sibling");
+	put(join(main, layer), '{"context":["AGENTS.md","CLAUDE.md"]}');
+	advance();
+	put(join(wt, "AGENTS.override.md"), "own override");
+	const h = session();
+	await h.start();
+	const { systemPrompt } = await h.prompt([file(wt, "AGENTS.override.md")]);
+	assert.match(systemPrompt, /own override[^]*latest[^]*added sibling/);
+	assert.deepEqual(h.notices, []);
 });
 
 test("LR-F004 CRLF on disk is no change of the branch", async (t) => {

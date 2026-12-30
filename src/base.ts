@@ -108,22 +108,19 @@ async function readRepository(s: Snapshot, repo: Repository, ref: string, signal
 			if (layer) out.layers.set(root, layer);
 		}
 		await tree.include([...out.layers.values()].flatMap(scope));
-		const fromDisk = new Set<string>();
 		for (const dir of repo.folders) {
 			const paths = names.map((name) => join(dir, name));
 			let onDisk = realDisk.kind(paths[0]!) === "file";
 			for (const path of paths) onDisk ||= await tree.changed(path);
-			if (onDisk) fromDisk.add(dir);
 			out.folders.set(dir, undefined);
 			for (const path of paths) {
 				const text = onDisk ? realDisk.read(path) : undefined;
 				const file = onDisk ? undefined : await tree.read(path);
-				if (text === undefined && (!file || file.dropped)) continue;
+				if (text === undefined && !file) continue;
 				out.folders.set(dir, { path, content: file ? content(path, file) : text! });
 				break;
 			}
 		}
-		const contexts = new Map<string, Instruction>();
 		for (const { root, config } of out.layers.values()) {
 			for (const name of config.context) {
 				const path = join(root, name), dir = dirname(path);
@@ -133,27 +130,21 @@ async function readRepository(s: Snapshot, repo: Repository, ref: string, signal
 					out.context.set(path, selected?.path === path ? selected.content : undefined);
 					continue;
 				}
-				// The branch's own file and the base's successor of it must not load together.
-				const native = fromDisk.has(dir) && names.includes(basename(path));
-				const file = native ? undefined : await tree.read(path);
-				if (file) contexts.set(path, file);
-				else out.context.set(path, native ? realDisk.read(path) : undefined);
+				const file = await tree.read(path);
+				out.context.set(path, file && content(path, file));
 			}
 			for (const name of config.rules) dirs.add(join(root, name));
 		}
 		for (const dir of dirs) out.rules.set(dir, await tree.markdown(dir));
-		// Suppress a rename when the old branch file contributes, or when the branch dropped it.
-		const groups = [contexts, ...out.rules.values()];
-		const loaded = new Set([
-			...groups.flatMap((group) => [...group.values()].map((file) => file.key)),
-			...[...out.folders.values()].flatMap((file) => file ? [physical(file.path)] : []),
-		]);
-		for (const group of groups) for (const [path, file] of group) {
-			if (!file.dropped && (!file.from || !loaded.has(physical(file.from)))) continue;
-			group.delete(path);
-			if (group === contexts) out.context.set(path, undefined);
-		}
-		for (const [path, file] of contexts) out.context.set(path, content(path, file));
+		// The branch's own file and the base's successor of it must not load together, and neither may be lost.
+		const local = repo.candidates.flatMap((root) => disk.get(root) ?? []);
+		const layers = [...local, ...out.layers.values()];
+		const moved = await tree.conflict([
+			...repo.folders.flatMap((dir) => names.map((name) => join(dir, name))),
+			...repo.candidates.map((root) => join(root, LAYER_FILE)),
+			...layers.flatMap((layer) => layer.config.context.map((name) => join(layer.root, name))),
+		], [...dirs, ...local.flatMap((layer) => layer.config.rules.map((name) => join(layer.root, name)))]);
+		if (moved) return `this branch changed ${moved}, which the base moved or removed (update the branch to read the base)`;
 		return out;
 	} finally {
 		tree.close();
