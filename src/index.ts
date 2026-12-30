@@ -58,14 +58,20 @@ export function createLayersExtension(options: LayersOptions = {}) {
 			notify?.(message, type);
 		};
 
+		const reportMissing = (s: Snapshot, notify?: Notify) => {
+			for (const [layer, paths] of s.missing) tell(notify, `missing:${layer.root}:${paths.join("\0")}`, `pi-layers: layer ${layer.name} at ${layer.root} lists paths that do not exist, so they load nothing: ${paths.join(", ")}`, "warning");
+		};
+
 		const prepare = (disk: Snapshot, trusted: boolean, notify?: Notify) => {
 			const read = startBases(disk, trusted, options.baseTimeoutMs ?? 1000, (message) => {
 				if (bases === generation) notify?.(`pi-layers: ${message}`, "warning");
 			});
+			if (!read) reportMissing(disk, notify);
 			const generation = read?.then((next) => {
 				if (bases !== generation) return;
 				snapshot = next;
 				pending = next.rules.scoped;
+				reportMissing(next, notify);
 				pi.events.emit(RESOLVED_EVENT, view(next, loaded));
 			});
 			bases = generation;
@@ -76,7 +82,6 @@ export function createLayersExtension(options: LayersOptions = {}) {
 			const notify = ctx.ui?.notify.bind(ctx.ui);
 			for (const warning of next.resolution.warnings) tell(notify, `warn:${warning.path}:${warning.message}`, `pi-layers: ${warning.path}: ${warning.message}`, "warning");
 			if (next.trust.error) tell(notify, `trust:${next.trust.error}`, `pi-layers: ignored ${next.trust.file}: ${next.trust.error}`, "warning");
-			for (const [layer, paths] of next.missing) tell(notify, `missing:${layer.root}:${paths.join("\0")}`, `pi-layers: layer ${layer.name} at ${layer.root} lists paths that do not exist, so they load nothing: ${paths.join(", ")}`, "warning");
 			for (const layer of next.untrusted) tell(notify, `untrusted:${layer.root}`, `pi-layers: layer ${layer.name} at ${layer.root} is not trusted, so nothing of it loads; to trust it, ${trustHint(next.trust, layer.logicalRoot)}`, "warning");
 			await syncServers(next.servers, (key, message) => tell(notify, key, message, "warning"));
 			loaded = added = undefined;
@@ -148,6 +153,11 @@ export function createLayersExtension(options: LayersOptions = {}) {
 			const trusted = ctx.isProjectTrusted();
 			const disk = takeSnapshot(ctx.cwd, { trustFile: options.trustFile ?? defaultTrustFile(), appTrusted: trusted });
 			prepare(disk, trusted, ctx.ui?.notify.bind(ctx.ui));
+			if (!bases) {
+				snapshot = disk;
+				rearm();
+				pi.events.emit(RESOLVED_EVENT, view(disk, loaded));
+			}
 		});
 		pi.on("session_tree", rearm);
 

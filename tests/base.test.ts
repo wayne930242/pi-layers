@@ -134,6 +134,19 @@ test("base file and folder links, config changes only instruction fields; effect
 	assert.ok((h.query() as { rules: { path: string; text: string }[] }).rules.some((r) => r.path.endsWith("t.md") && r.text.includes("stream text")));
 });
 
+test("missing-path warnings describe effective, not stale, files", async (t) => {
+	const { main, advance, session } = project(t, { [layer]: '{"context":["arrived.md","absent.md"]}' });
+	put(join(main, "arrived.md"), "new file");
+	advance();
+	const h = session();
+	await h.start();
+	await h.prompt();
+	const warnings = h.notices.map((n) => n.message).join("\n");
+	assert.doesNotMatch(warnings, /arrived.md/);
+	assert.match(warnings, /absent.md/);
+	assert.match(await report(h), /missing: .*absent.md/);
+});
+
 test("an override wins the folder even when the layer defaults to AGENTS.md", async (t) => {
 	const { wt, advance, session } = project(t, { [layer]: "{}", [rules + "default.md"]: "applies" });
 	advance();
@@ -205,9 +218,9 @@ for (const reason of ["no remote", "no merge base", "timeout"] as const) test(`d
 });
 
 test("no Git outside linked sessions; trusted worktree starts Git with safe options", async (t) => {
-	const { main, dir, session } = project(t);
+	const { main, dir, session, wt, trustFile } = project(t);
 	const shim = join(dir, "git"), path = process.env.PATH;
-	put(shim, '#!/bin/sh\necho "$@" >> "$0.calls"\nexit 1\n');
+	put(shim, '#!/bin/sh\necho "$@" >> "$0.calls"\nexit 128\n');
 	chmodSync(shim, 0o755);
 	process.env.PATH = `${dir}:${path}`;
 	t.after(() => { process.env.PATH = path; });
@@ -216,10 +229,18 @@ test("no Git outside linked sessions; trusted worktree starts Git with safe opti
 		await h.start();
 		await h.prompt();
 	}
+	put(join(wt, layer), "{}");
+	const refused = harness(wt, { trustFile: join(dir, "not-trusted") });
+	await refused.start();
+	await refused.prompt();
 	assert.equal(existsSync(shim + ".calls"), false);
-	const h = session();
+	const h = harness(wt, { trustFile });
 	await h.start();
 	await h.prompt();
 	assert.ok(existsSync(shim + ".calls"), "expected a Git call only in the linked checkout");
-	assert.match(readFileSync(shim + ".calls", "utf8"), /core.fsmonitor=false/);
+	const calls = readFileSync(shim + ".calls", "utf8");
+	assert.match(calls, /core.fsmonitor=false/);
+	await h.prompt();
+	assert.equal(readFileSync(shim + ".calls", "utf8"), calls);
+	assert.equal(h.notices.filter((n) => n.type === "warning").length, 1);
 });

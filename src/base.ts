@@ -137,7 +137,7 @@ async function resolveBases(s: Snapshot, repos: Repository[], signal: AbortSigna
 	const sources = ruleSources(resolution, trusted, true);
 	const missing = new Map<Layer, string[]>();
 	for (const layer of trusted) {
-		const paths = missingPaths(layer).filter((path) => !instructions.context.has(path) && !rules.get(path)?.size);
+		const paths = missingPaths(layer, instructions.context, rules);
 		if (paths.length) missing.set(layer, paths);
 	}
 	return { ...s, resolution, trusted, missing, instructions, rules: loadRules(sources, rules), ruleDirs: distinctDirs(sources.flatMap((source) => source.dirs)) };

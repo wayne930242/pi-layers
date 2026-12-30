@@ -23,9 +23,13 @@ const realOr = (path: string): string => {
 const existing = (layer: Layer, paths: readonly string[]): string[] => paths.map((path) => join(layer.root, path)).filter((path) => existsSync(path));
 
 /** The paths a layer's `layer.json` lists itself that are not there, absolute, in field order (skills, prompts, rules, context). Defaults it did not list are not reported. */
-export function missingPaths(layer: Layer): string[] {
-	const listed = layer.config.declared.flatMap((field) => layer.config[field].map((path) => join(layer.root, path)));
-	return [...new Set(listed.filter((path) => !existsSync(path)))];
+export function missingPaths(layer: Layer, context?: Map<string, string | undefined>, rules?: Map<string, ReadonlyMap<string, unknown>>): string[] {
+	const missing = layer.config.declared.flatMap((field) => layer.config[field].map((name) => join(layer.root, name)).filter((path) => {
+		if (field === "context" && context?.has(path)) return context.get(path) === undefined;
+		if (field === "rules" && rules?.get(path)?.size) return false;
+		return !existsSync(path);
+	}));
+	return [...new Set(missing)];
 }
 
 /** Folders pi already scans for this working folder: `.pi/skills` in it and `.agents/skills` from it up to its checkout root. A layer listing one of them adds nothing. */

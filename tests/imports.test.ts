@@ -17,9 +17,8 @@ test("extension code imports relative modules only as .ts", () => {
 	}
 });
 
-// The resolver runs on every prompt and tool result; it must never start a process.
-test("no source module imports child_process", () => {
-	for (const name of readdirSync(join(root, "src")).filter((file) => file.endsWith(".ts"))) {
-		assert.doesNotMatch(readFileSync(join(root, "src", name), "utf8"), /child_process/, `src/${name}`);
-	}
+// Only the background base reader starts Git. The resolver and its API stay process-free.
+test("only the linked-worktree base reader imports child_process", () => {
+	const imports = readdirSync(join(root, "src")).filter((file) => file.endsWith(".ts") && /child_process/.test(readFileSync(join(root, "src", file), "utf8")));
+	assert.deepEqual(imports, ["base-tree.ts"]);
 });
