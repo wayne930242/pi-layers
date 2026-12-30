@@ -62,16 +62,16 @@ export function nativeContextFiles(resolution: Resolution): ContextFile[] {
 }
 
 /** The context files of trusted layers that pi has not loaded itself, each titled with its layer. */
-export function layerContextFiles(trusted: readonly Layer[], loaded: readonly ContextFile[]): ContextFile[] {
+export function layerContextFiles(trusted: readonly Layer[], loaded: readonly ContextFile[], effective?: Map<string, string | undefined>): ContextFile[] {
 	const have = new Set(loaded.map((file) => realOr(file.path)));
 	const out: ContextFile[] = [];
 	for (const layer of trusted) {
-		for (const path of existing(layer, layer.config.context)) {
+		for (const path of layer.config.context.map((name) => join(layer.root, name))) {
 			const real = realOr(path);
 			if (have.has(real)) continue;
-			have.add(real);
-			const text = realDisk.read(path);
+			const text = effective?.has(path) ? effective.get(path) : realDisk.read(path);
 			if (text === undefined) continue;
+			have.add(real);
 			const content = text.trim();
 			out.push({ path, content: `# Layer ${layer.name} instructions (${path})\n\n${content}` });
 		}

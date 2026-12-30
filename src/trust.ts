@@ -9,6 +9,7 @@ export const TRUST_FILE_NAME = "pi-layers.json";
 export interface TrustList {
 	file: string;
 	trusted: string[];
+	base?: Map<string, string>;
 	/** Why the file was refused; a refused file trusts nothing. */
 	error?: string;
 }
@@ -42,7 +43,17 @@ function parse(file: string, text: string | undefined): TrustList {
 		const paths = trusted.map((entry: string) => expandHome(entry.trim()));
 		const relative = paths.find((entry) => !isAbsolute(entry));
 		if (relative) throw new Error(`"${relative}" is not an absolute path`);
-		return { file, trusted: paths.map((entry) => physical(entry)) };
+		const base = new Map<string, string>();
+		const refs = (raw as Record<string, unknown>).base;
+		if (refs !== undefined) {
+			if (!refs || typeof refs !== "object" || Array.isArray(refs)) throw new Error('"base" has to map absolute paths to refs');
+			for (const [key, ref] of Object.entries(refs)) {
+				const root = expandHome(key.trim());
+				if (!isAbsolute(root) || typeof ref !== "string" || !ref.trim()) throw new Error('"base" has to map absolute paths to refs');
+				base.set(physical(root), ref.trim());
+			}
+		}
+		return { file, trusted: paths.map((entry) => physical(entry)), base };
 	} catch (error) {
 		return { file, trusted: [], error: error instanceof Error ? error.message : String(error) };
 	}

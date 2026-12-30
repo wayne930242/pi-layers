@@ -16,11 +16,11 @@ const env = {
 	GIT_COMMITTER_EMAIL: "fixture@example.invalid",
 };
 
-function git(cwd: string, ...args: string[]): void {
+export function git(cwd: string, ...args: string[]): void {
 	execFileSync("git", ["-c", "protocol.file.allow=always", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", ...args], { cwd, env, stdio: "pipe" });
 }
 
-function put(path: string, text: string): void {
+export function put(path: string, text: string): void {
 	mkdirSync(dirname(path), { recursive: true });
 	writeFileSync(path, text);
 }

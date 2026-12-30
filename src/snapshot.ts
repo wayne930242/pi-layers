@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import type { Instructions } from "./base.ts";
 import { type ContextFile, layerContextFiles, layerServers, missingPaths, nativeContextFiles, resourcePaths, ruleSources } from "./context.ts";
 import type { Disk } from "./disk.ts";
 import { type Layer, type Resolution, resolveLayers } from "./resolver.ts";
@@ -8,6 +9,7 @@ import { isTrusted, readTrust, type TrustList } from "./trust.ts";
 // Everything one working folder gets from its layers, computed once per session start (or cwd change) from the resolution and the trust file, plus the views other code shows or publishes.
 
 export interface Snapshot {
+	instructions?: Instructions;
 	cwd: string;
 	resolution: Resolution;
 	trust: TrustList;
@@ -65,6 +67,8 @@ export interface ResolvedEvent {
 	cwd: string;
 	location: Resolution["location"];
 	layers: LayerView[];
+	/** Effective files, including stream rules, with frontmatter intact. */
+	rules: { path: string; text: string }[];
 	/** Absolute folders of trusted rule sources, outermost first. */
 	ruleDirs: string[];
 	warnings: Resolution["warnings"];
@@ -74,7 +78,7 @@ export interface ResolvedEvent {
 /** `loaded` is what pi loaded itself, from the last prompt; before one, pi-layers' estimate of it. Context is reported by the same function that injects it. */
 export function view(snapshot: Snapshot, loaded: readonly ContextFile[] = nativeContextFiles(snapshot.resolution)): ResolvedEvent {
 	const rules = [...snapshot.rules.inline, ...snapshot.rules.scoped];
-	const injected = layerContextFiles(snapshot.trusted, loaded).map((file) => file.path);
+	const injected = layerContextFiles(snapshot.trusted, loaded, snapshot.instructions?.context).map((file) => file.path);
 	const layers = snapshot.resolution.layers.map((layer): LayerView => {
 		const trusted = snapshot.trusted.includes(layer);
 		const mine = (paths: string[], declared: string[]) => (trusted ? paths.filter((path) => declared.some((entry) => join(layer.root, entry) === path)) : []);
@@ -94,7 +98,7 @@ export function view(snapshot: Snapshot, loaded: readonly ContextFile[] = native
 			},
 		};
 	});
-	return { cwd: snapshot.cwd, location: snapshot.resolution.location, layers, ruleDirs: [...snapshot.ruleDirs], warnings: snapshot.resolution.warnings, trustFile: snapshot.trust.file };
+	return { cwd: snapshot.cwd, location: snapshot.resolution.location, layers, rules: snapshot.rules.files.map((file) => ({ ...file })), ruleDirs: [...snapshot.ruleDirs], warnings: snapshot.resolution.warnings, trustFile: snapshot.trust.file };
 }
 
 /** The `/layers` report. */
@@ -102,6 +106,10 @@ export function describe(snapshot: Snapshot, loaded?: readonly ContextFile[]): s
 	const v = view(snapshot, loaded);
 	const lines = [`pi-layers for ${v.cwd}`];
 	if (v.location.logical) lines.push(`  stands for ${v.location.logical}`);
+	if (snapshot.instructions) {
+		for (const status of snapshot.instructions.status) lines.push(`  base ${status}`);
+		lines.push("  TTSR extensions using ruleDirs, .claude/rules and .pi/rules still read from disk.");
+	}
 	if (v.layers.length === 0) lines.push("  no layers");
 	const showRules = (label: string, root: string, prefix: string) => {
 		for (const rule of snapshot.rules.all) {

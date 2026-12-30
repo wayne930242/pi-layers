@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolve } from "node:path";
+import { replaceContext, startBases } from "./base.ts";
 import { type ContextFile, layerContextFiles } from "./context.ts";
 import { expandHome, physical } from "./disk.ts";
 import { describeLoads, otherRuleFiles } from "./loads.ts";
@@ -22,6 +23,8 @@ export interface LayersOptions {
 	trustFile?: string;
 	/** Maximum wait for the batch of closing MCP connections; defaults to five seconds. */
 	disposeTimeoutMs?: number;
+	/** Deadline for the whole background read, including all repositories. */
+	baseTimeoutMs?: number;
 }
 
 type Notify = (message: string, type?: "info" | "warning" | "error") => void;
@@ -40,6 +43,9 @@ export function createLayersExtension(options: LayersOptions = {}) {
 		let snapshot: Snapshot | undefined;
 		// The context files pi loaded itself, as the last prompt showed them; until then the views estimate them.
 		let loaded: ContextFile[] | undefined;
+		let added: ContextFile[] | undefined;
+		let bases: Promise<void> | undefined;
+		let legacy = false;
 		let pending: ScopedRule[] = [];
 		// Replies asked for before the first resolution, answered when it is ready.
 		let waiting: Array<(resolution: ResolvedEvent) => void> = [];
@@ -52,6 +58,19 @@ export function createLayersExtension(options: LayersOptions = {}) {
 			notify?.(message, type);
 		};
 
+		const prepare = (disk: Snapshot, trusted: boolean, notify?: Notify) => {
+			const read = startBases(disk, trusted, options.baseTimeoutMs ?? 1000, (message) => {
+				if (bases === generation) notify?.(`pi-layers: ${message}`, "warning");
+			});
+			const generation = read?.then((next) => {
+				if (bases !== generation) return;
+				snapshot = next;
+				pending = next.rules.scoped;
+				pi.events.emit(RESOLVED_EVENT, view(next, loaded));
+			});
+			bases = generation;
+		};
+
 		const refresh = async (cwd: string, ctx: Pick<ExtensionContext, "isProjectTrusted"> & { ui?: { notify: Notify } }): Promise<Snapshot> => {
 			const next = takeSnapshot(cwd, { trustFile: options.trustFile ?? defaultTrustFile(), appTrusted: ctx.isProjectTrusted() });
 			const notify = ctx.ui?.notify.bind(ctx.ui);
@@ -60,7 +79,8 @@ export function createLayersExtension(options: LayersOptions = {}) {
 			for (const [layer, paths] of next.missing) tell(notify, `missing:${layer.root}:${paths.join("\0")}`, `pi-layers: layer ${layer.name} at ${layer.root} lists paths that do not exist, so they load nothing: ${paths.join(", ")}`, "warning");
 			for (const layer of next.untrusted) tell(notify, `untrusted:${layer.root}`, `pi-layers: layer ${layer.name} at ${layer.root} is not trusted, so nothing of it loads; to trust it, ${trustHint(next.trust, layer.logicalRoot)}`, "warning");
 			await syncServers(next.servers, (key, message) => tell(notify, key, message, "warning"));
-			if (snapshot?.cwd !== cwd) loaded = undefined;
+			loaded = added = undefined;
+			legacy = false;
 			snapshot = next;
 			pending = next.rules.scoped;
 			const published = view(next, loaded);
@@ -68,6 +88,7 @@ export function createLayersExtension(options: LayersOptions = {}) {
 			const queued = waiting;
 			waiting = [];
 			for (const reply of queued) reply(published);
+			prepare(next, ctx.isProjectTrusted(), notify);
 			return next;
 		};
 
@@ -95,9 +116,25 @@ export function createLayersExtension(options: LayersOptions = {}) {
 		});
 
 		pi.on("before_agent_start", async (event, ctx) => {
-			const s = await current(ctx.cwd, ctx);
-			loaded = (event.systemPromptOptions?.contextFiles ?? []).map((file) => ({ path: file.path, content: "" }));
-			const files = [...layerContextFiles(s.trusted, loaded), ...s.rules.inline.map((rule) => ({ path: rule.file, content: rule.body }))];
+			await current(ctx.cwd, ctx);
+			await bases;
+			const s = snapshot!;
+			const native = event.systemPromptOptions?.contextFiles;
+			const disabled = process.argv.some((arg) => arg === "--no-context-files" || arg === "-nc");
+			if (s.instructions && !disabled) {
+				if (!native) legacy = true;
+				else {
+					const original = [...native], before = event.systemPrompt;
+					replaceContext(native, s.instructions);
+					if (event.systemPrompt === before && JSON.stringify(native) !== JSON.stringify(original)) {
+						native.splice(0, native.length, ...original);
+						legacy = true;
+					}
+				}
+			}
+			loaded = (native ?? []).map(({ path, content }) => ({ path, content }));
+			added = disabled ? [] : layerContextFiles(s.trusted, loaded, s.instructions?.context);
+			const files = [...added, ...s.rules.inline.map((rule) => ({ path: rule.file, content: rule.body }))];
 			return applyToPrompt(event, { files, pointers: rulePointers(s.rules.scoped) });
 		});
 
@@ -105,7 +142,13 @@ export function createLayersExtension(options: LayersOptions = {}) {
 		const rearm = () => {
 			pending = snapshot?.rules.scoped ?? [];
 		};
-		pi.on("session_compact", rearm);
+		pi.on("session_compact", (_event, ctx) => {
+			rearm();
+			if (!bases || !snapshot) return;
+			const trusted = ctx.isProjectTrusted();
+			const disk = takeSnapshot(ctx.cwd, { trustFile: options.trustFile ?? defaultTrustFile(), appTrusted: trusted });
+			prepare(disk, trusted, ctx.ui?.notify.bind(ctx.ui));
+		});
 		pi.on("session_tree", rearm);
 
 		pi.on("tool_result", (event, ctx) => {
@@ -121,6 +164,7 @@ export function createLayersExtension(options: LayersOptions = {}) {
 		});
 
 		pi.on("session_shutdown", async () => {
+			bases = undefined;
 			unsubscribe();
 			await syncServers(new Map());
 		});
@@ -128,8 +172,9 @@ export function createLayersExtension(options: LayersOptions = {}) {
 		pi.registerCommand("layers", {
 			description: "Show the layers of this folder, their trust, and what each contributes",
 			handler: async (_args, ctx) => {
-				const s = await current(ctx.cwd, ctx);
-				ctx.ui.notify(describe(s, loaded), "info");
+				await current(ctx.cwd, ctx);
+				await bases;
+				ctx.ui.notify(describe(snapshot!, loaded) + (legacy ? "\nThis pi keeps native context files from disk." : ""), "info");
 			},
 		});
 
@@ -141,8 +186,8 @@ export function createLayersExtension(options: LayersOptions = {}) {
 				ctx.ui.notify(describeLoads({
 					cwd: s.cwd,
 					role: sessionRole(),
-					native: contextFiles,
-					added: layerContextFiles(s.trusted, contextFiles),
+					native: loaded ?? contextFiles,
+					added: added ?? layerContextFiles(s.trusted, contextFiles, s.instructions?.context),
 					skills,
 					tools: selectedTools ?? pi.getActiveTools(),
 					rules: s.rules.all,

@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, realpathSync, statSync, type Dirent } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
+import type { Instruction } from "./base-tree.ts";
 import { compileGlobs, matchesGlobs } from "./glob.ts";
 import { parseFrontmatter, stripBlockComments } from "./markdown.ts";
 
@@ -28,6 +29,7 @@ export interface InlineRule {
 
 export interface ScopedRule {
 	file: string;
+	base?: boolean;
 	paths: string[];
 	globs: RegExp[];
 	body: string;
@@ -45,6 +47,7 @@ export interface RuleInfo {
 }
 
 export interface RuleSet {
+	files: { path: string; text: string }[];
 	/** Inventory for /layers, including stream rules and rules for other roles. */
 	all: RuleInfo[];
 	inline: InlineRule[];
@@ -105,22 +108,25 @@ export function distinctDirs(dirs: readonly string[]): string[] {
 }
 
 /** The rules of every source, outer source first. A file reached twice (the umbrella as a layer and as the checkout) counts once, at its first place. */
-export function loadRules(sources: readonly RuleSource[]): RuleSet {
+export function loadRules(sources: readonly RuleSource[], effective?: Map<string, Map<string, Instruction>>): RuleSet {
 	const role = sessionRole();
-	const set: RuleSet = { all: [], inline: [], scoped: [] };
+	const set: RuleSet = { files: [], all: [], inline: [], scoped: [] };
 	const seen = new Set<string>();
 	for (const source of sources) {
 		for (const dir of source.dirs) {
-			for (const file of markdownFiles(dir)) {
-				const real = realOr(file);
+			const resolved = effective?.get(dir);
+			for (const file of resolved?.keys() ?? markdownFiles(dir)) {
+				const instruction = resolved?.get(file);
+				const real = instruction?.key ?? realOr(file);
 				if (seen.has(real)) continue;
 				seen.add(real);
 				let text: string;
 				try {
-					text = readFileSync(file, "utf8");
+					text = instruction?.text ?? readFileSync(file, "utf8");
 				} catch {
 					continue;
 				}
+				set.files.push({ path: file, text });
 				const parsed = parseFrontmatter(text);
 				const body = stripBlockComments(parsed.body).trim();
 				if (!body && !parsed.stream) continue;
@@ -129,7 +135,7 @@ export function loadRules(sources: readonly RuleSource[]): RuleSet {
 				set.all.push({ ...origin, agents, kind: stream ? "TTSR" : paths.length ? "path" : "inline" });
 				if (stream || (agents && (!role || !agents.includes(role)))) continue;
 				if (!paths.length) set.inline.push({ ...origin, body });
-				else set.scoped.push({ ...origin, paths, globs: compileGlobs(paths), body, roots: [...new Set([source.root, source.logicalRoot])] });
+				else set.scoped.push({ ...origin, base: instruction?.base, paths, globs: compileGlobs(paths), body, roots: [...new Set([source.root, source.logicalRoot])] });
 			}
 		}
 	}
@@ -141,8 +147,10 @@ export function rulePointers(scoped: readonly ScopedRule[]): string {
 	if (scoped.length === 0) return "";
 	const groups = new Map<string, ScopedRule[]>();
 	for (const rule of scoped) groups.set(rule.label, [...(groups.get(rule.label) ?? []), rule]);
-	const lists = [...groups].map(([label, rules]) => `Path-scoped rules from ${label}:\n\n${rules.map((rule) => `- ${rule.file} — applies when working on: ${rule.paths.join(", ")}`).join("\n")}`);
-	return `${lists.join("\n\n")}\n\nRead the relevant rule file with the read tool before working on the files it covers.`;
+	const pointer = (rule: ScopedRule) => `- ${rule.base ? "Rule text arrives with the first matching file" : rule.file} — applies when working on: ${rule.paths.join(", ")}`;
+	const lists = [...groups].map(([label, rules]) => `Path-scoped rules from ${label}:\n\n${rules.map(pointer).join("\n")}`);
+	if (scoped.some((rule) => !rule.base)) lists.push("Read the relevant rule file with the read tool before working on the files it covers.");
+	return lists.join("\n\n");
 }
 
 const inside = (rel: string): boolean => rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);

@@ -60,6 +60,27 @@ A layer contributes nothing unless its folder or the location it represents in t
 Use absolute paths or `~/` paths, then run `/reload`.
 Trust only folders whose instructions and MCP commands you want pi to use.
 
+## Read a base branch in linked worktrees
+
+In a trusted linked worktree or its submodules, pi-layers reads instructions from each repository’s last fetched `origin/HEAD`.
+To use another ref, set `base` in `pi-layers.json` with the path of the main checkout, including for submodules:
+
+```json
+{
+  "trusted": ["~/work/shared"],
+  "base": { "~/work/shared/apps/web": "origin/develop" }
+}
+```
+
+Changes since the merge base win, including uncommitted and ignored files, unless that version already landed on the base.
+Pi’s context files are chosen by folder; an `AGENTS.override.md` keeps that folder on disk.
+Layer `context` and `rules` use the base, but names, skills, prompts, and MCP servers stay on disk.
+Ordinary checkouts read only the disk and start no Git process.
+
+Run `/layers` to see the ref, commit, or reason for falling back to disk.
+Pi-layers never fetches and refreshes the base only at session start, on a folder change, or after compaction.
+A failed read or a timeout after one second keeps the disk version until the next refresh.
+
 ## Write rules
 
 Put Markdown files in a rule folder.
@@ -133,6 +154,9 @@ Use `pi-layers:query` with `reply` for the current view, or without it to receiv
 Both the event and the query reply include `ruleDirs: string[]`.
 These are absolute paths in search order: trusted layers from outermost to innermost, then the checkout’s own `.agents/rules` if allowed.
 A listed folder need not exist yet.
+The event and query also include `rules: { path: string; text: string }[]`, with the original frontmatter.
+When the base read finishes, pi-layers emits the event again with the effective rules.
+Stream extensions that scan `ruleDirs` instead still see the disk versions.
 
 ## License
 
