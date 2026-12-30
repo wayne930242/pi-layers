@@ -2,7 +2,7 @@
 
 Notable changes are recorded here in [Keep a Changelog][format] style.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-30
 
 ### Added
 
