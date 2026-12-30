@@ -1,6 +1,6 @@
 # One set of instructions per project
 
-Status: draft, second round, 2026-12-30. Two parts that ship separately: reading (part A) and editing (part B).
+Status: reviewed twice, 2026-12-30; part A is being built. Two parts that ship separately: reading (part A) and editing (part B).
 
 ## Problem
 
@@ -48,7 +48,7 @@ Of two layers with the same logical root only the inner one loads. Today a workt
 | Files inside a submodule | disk; the base tree holds only a commit id for them |
 | Skills and prompts | disk in this version; their scripts run from their folder, and pi keeps the first skill of a name, which is the worktree's own |
 
-**Changed by the branch** means: the working tree differs from the merge base of `HEAD` and the base. Uncommitted, untracked and ignored files count. A version that already occurs in the base's history of that path does not count, so a change that was squash-merged and later improved on the base is read from the base. A file the base deleted is gone and one the base added is there.
+**Changed by the branch** means: the working tree differs from the merge base of `HEAD` and the base. Uncommitted, untracked and ignored files count. A version that occurs in the base's history of that path after the merge base does not count, so a change that was squash-merged and later improved on the base is read from the base. A branch that restores a version from before the merge base has changed the file. A file the base deleted is gone and one the base added is there. If the base renamed a rule file the branch changed, only the branch's file loads.
 
 **Context files go by folder.** pi loads the first of `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md` and `CLAUDE.MD` in a folder. If the branch changed any of them, or an override file lies there, the folder is read from disk. Otherwise pi's first match in the base tree counts: its entry is replaced, inserted in folder order, or removed. An entry from the main checkout of the same repository is removed. Nothing is inserted when pi's context files are switched off.
 
@@ -56,9 +56,9 @@ Of two layers with the same logical root only the inner one loads. Today a workt
 
 ### How it reaches the session
 
-- **Context files.** In `before_agent_start` pi-layers edits `systemPromptOptions.contextFiles` in place. Each entry read from a base gets one line: `Version of origin/develop at 1a2b3c4; this worktree's copy differs.` An agent that opens the file on disk then knows why. A probe on pi 1.12.0 confirmed that the rendered prompt then holds the new text and none of the old. An older pi that does not render from the options keeps the disk's files, and `/layers` says so.
+- **Context files.** In `before_agent_start` pi-layers edits `systemPromptOptions.contextFiles` in place. An entry read from a base whose copy on disk differs gets one line: `Version of origin/develop at 1a2b3c4; the copy on disk differs.` An agent that opens the file on disk then knows why. A probe on pi 1.12.0 confirmed that the rendered prompt then holds the new text and none of the old. An older pi that does not render from the options keeps the disk's files, and `/layers` says so.
 - **Path rules.** The pointer to a rule read from a base names no path to open. It says that the text arrives with the first matching file.
-- **Stream rules (TTSR).** Other extensions load these from `ruleDirs` on disk. The resolved event therefore also carries the path and text of every effective rule. The TTSR extension has to read those. Until it does, stream rules come from the disk and `/layers` says so.
+- **Stream rules (TTSR).** Other extensions load these from `ruleDirs` on disk. The resolved event therefore also carries the path and text of every effective rule. The event is sent again when the base versions are ready. The TTSR extension has to read those. Until it does, stream rules come from the disk and `/layers` says so.
 - **`/loads`** reports the files of the last prompt.
 
 The base commits are resolved at session start and again after a compaction, and are fixed in between. The prompt stays byte for byte the same during a conversation, so the provider's prompt cache holds.
@@ -66,6 +66,8 @@ The base commits are resolved at session start and again after a compaction, and
 ### Cost
 
 Each repository on the way up needs a few `git` calls: resolve the refs, list the changes for these paths, read the blobs through one `git cat-file --batch`. Single calls measured 0.03 to 0.09 s on a loaded Mac. Repositories run in parallel, in the background from session start, and are awaited before the first prompt for one second at most. On a timeout or an error the session uses the disk's files, shows one warning, and stays that way until the next compaction.
+
+`git` runs only in trusted projects and layers, with `core.fsmonitor=false`, `--no-ext-diff` and `--no-textconv`, because a repository's own configuration can name programs to start.
 
 ### Accepted price
 
@@ -75,29 +77,31 @@ An old branch can read a rule that names a script it does not have yet. The owne
 
 One tool, `layers_edit`, with the actions `look` and `apply`. Its description stays under 300 characters, because every session carries it.
 
-pi-layers blocks `edit` and `write` on the files the tool governs and names the tool. Governed files are, in a repository with a base: the root's context file, the rule folders, the context files a layer lists, and any nested context file this session has loaded. `bash` is not covered.
+pi-layers blocks `edit` and `write` on the files the tool governs and names the tool. Governed files are, in a repository with a base: the root's context file, the rule folders, the context files a layer lists, and any nested context file this session has loaded. The user-level context file and every file in `sources` are governed too, with or without a base. The block applies only where `layers_edit` is active and the file is not in an unresolved merge. `bash` is not covered.
 
 ### Where an edit goes
 
 - **`next`**, the default: a commit on `agents/next`, a branch from the base, one per repository. This is for a statement that holds from now on.
 - **`branch`**: the working tree of the current checkout, left uncommitted. This is for a change that belongs to the branch's own work, such as documenting a command the branch adds.
 
+For `branch`, `look`, the checks and the reader use the version this session reads. The file is written as that version plus the edit, so a file the branch had not changed starts from the base's text and loses none of its newer statements.
+
 Both take the same checks. Without a base, `next` refuses and says which `base` entry to add.
 
 ### `look`
 
-Input: the statement and a few search words, in every language the files use. Output, for each level from the working folder to the user level:
+Input: the statement, the target, a few search words in every language the files use and, once known, the level. Output, for each level from the working folder to the user level:
 
 - the always-loaded bytes at this level and its budget;
 - the entries that hold any of the words, each with an id, file, line and full text;
 - removals still owed, see below;
-- the commit it read.
+- the commit it read and the repositories it searched.
 
 An entry is one list item with its children, one paragraph, or any other block such as a table or a code block. Its id is made from the file, a hash of its text and its number among equal ones.
 
 When the chosen level lies above the checkout, `look` also searches the repositories below that level and returns their matching entries: the submodules of an umbrella, and for the user level the repositories named in `base` and `trusted`. Without this, a statement moved up could repeat or contradict one in a project nobody looked at.
 
-`look` returns at most 8 KB. Beyond that it gives counts per file and asks for narrower words. It reads `agents/next` where that is open, local and remote, else the base.
+`look` returns at most 8 KB. Beyond that it gives counts per file and asks for narrower words. For the target `next` it reads `agents/next` where that is open, local and remote, else the base.
 
 ### `apply`
 
@@ -124,7 +128,7 @@ They judge the final state of the whole edit, all repositories together.
 
 ### Check by a fresh reader
 
-One call to the session's model, without the conversation. It reads the always-loaded text as a session would see it after the edit, all levels together, plus the rules on the same matter and the entries before the edit. An edit above the checkout gets one such view for each repository with a match. The reader reports only contradictions, repeats and lost meaning, each with the two passages. This also catches an entry that `look` missed because it used other words.
+One call to the session's model, without the conversation. It reads the always-loaded text as a session would see it after the edit, all levels together, plus the rules on the same matter and the entries before the edit. An edit above the checkout gets one such view for each repository with a match. The reader reports only contradictions, repeats and lost meaning, each with the two passages. A finding, and a repeat found in code, blocks only when one of its passages is text the edit adds or changes; others are listed. This also catches an entry that `look` missed because it used other words.
 
 A finding sends the edit back. The writer cannot wave it through. After the third refusal the edit and the open findings go to the user. When the call itself fails, nothing is written.
 
@@ -134,13 +138,13 @@ A finding sends the edit back. The writer cannot wave it through. After the thir
 
 - The commit is built with git's plumbing and a temporary index: `read-tree`, `update-index`, `write-tree`, `commit-tree`, then `update-ref` with the expected old value. No checkout is made and no working tree changes. A link is followed and its target edited.
 - `apply` refuses while a worktree has `agents/next` checked out, and names it. Moving the branch under a checkout would leave the reverse of the edit staged there. Delivery works from a detached checkout or a branch of another name.
-- **Landed** means that merging `agents/next` into the base gives the base's own tree, which also holds after a squash merge. The next edit then starts a new `agents/next` from the base.
-- **Base moved.** The base is merged in with `git merge-tree --write-tree` and a commit with two parents. The branch is never rebased and never needs a forced push. On a conflict, `look` shows the open edits against the new base and the agent settles them in one edit.
+- **Landed** means that merging `agents/next` into the base gave the base's own tree, at the base's tip or at any base commit since the merge base. This also holds after a squash merge. The next edit then continues `agents/next` with a commit that has the base's tree and two parents, the old tip and the base. It pushes as a fast-forward, and an entry the base has deleted since does not come back.
+- **Base moved** while the branch has not landed. The base is merged in with `git merge-tree --write-tree` and a commit with two parents. The branch is never rebased and never needs a forced push. On a conflict, `look` shows the open edits against the new base and the agent settles them in one edit.
 - When the local and the remote `agents/next` have diverged, `apply` refuses and says so.
 - The tool does not push. The agent delivers the branch the way the project delivers any change, so the project's own hooks, checks and reviews apply.
 - The commit message gives the reason and the date in neutral words, never a quote from the conversation: others can read the repository.
 
-**Several repositories.** One commit each. The new wording lands first and the old copies go after it has landed, so nothing is missing in between. The first commit lists what is owed as trailers, `Removes: <repository> <file> <entry id>`. `look` reads them on the base and shows each until the entry is gone.
+**Several repositories.** One commit each. The new wording lands first and the old copies go after it has landed, so nothing is missing in between. The first commit lists what is owed as trailers, `Removes: <repository> <file> <entry id>`. `look` reads them in the history of `agents/next`, local and remote, since a squash merge drops them from the base, and shows each one whose commit has landed until the entry is gone.
 
 ### User level
 
@@ -152,6 +156,7 @@ Without a mapping the file itself is edited: under a lock, with the hash compare
 
 - Skills from the base branch.
 - Reading the base in sessions outside linked worktrees.
+- Rule folders that other extensions read from disk themselves, `.claude/rules` and `.pi/rules`. `/layers` says that these come from the disk.
 - Pushing, or merging `agents/next`.
 - Moving old notes into projects. That is a user of part B, under the same budget.
 
@@ -159,8 +164,8 @@ Without a mapping the file itself is edited: under a lock, with the hash compare
 
 Generated repositories only.
 
-**Part A.** An old worktree gets the base text. A committed, an uncommitted and an ignored change of the branch each win; one that landed by squash does not. A file the base added, deleted or renamed between `AGENTS.md` and `CLAUDE.md`; an override file. A linked file and a linked rule folder. A worktree inside its main checkout gets one version. An umbrella whose main checkout is behind; a submodule inside a linked umbrella worktree. The base's `layer.json` moves `skills/` and the worktree keeps its skills. `develop` configured against `origin/HEAD` on `main`; no remote; no merge base; a timeout. The prompt stays identical when the base moves during a conversation and changes after a compaction. Sessions elsewhere start no `git`. Start time before and after.
+**Part A.** An old worktree gets the base text. A committed, an uncommitted and an ignored change of the branch each win; one that landed by squash does not, and a revert to an older version does. A rule file renamed on the base and changed on the branch loads once. A file the base added, deleted or renamed between `AGENTS.md` and `CLAUDE.md`; an override file. A linked file and a linked rule folder. A worktree inside its main checkout gets one version. An umbrella whose main checkout is behind; a submodule inside a linked umbrella worktree. The base's `layer.json` moves `skills/` and the worktree keeps its skills. `develop` configured against `origin/HEAD` on `main`; no remote; no merge base; a timeout. The prompt stays identical when the base moves during a conversation and changes after a compaction. Sessions elsewhere start no `git`. Start time before and after.
 
-**Part B.** Refused: a missing answer, a changed or new entry since `look`, a passed budget, a repeated sentence, a dead reference, a failing sample, a checked-out or diverged `agents/next`, a plain `edit` of a governed file. A reader's finding and a failed reader call write nothing. Two edits in a row stack. A squash-merged `agents/next` starts anew. A moved base, with and without a conflict. A move upwards from one of two repositories shows the other's copy, and the owed removal is listed until it is done. A generated user file and a plain one. No working tree changes except for the target `branch`.
+**Part B.** Refused: a missing answer, a changed or new entry since `look`, a passed budget, a repeated sentence, a dead reference, a failing sample, a checked-out or diverged `agents/next`, a plain `edit` of a governed file, the user-level file included. A reader's finding and a failed reader call write nothing. Two edits in a row stack. A squash-merged `agents/next` goes on as a fast-forward, an entry deleted on the base stays deleted, and the owed removal is still listed. Target `branch` on an unchanged old file keeps the base's newer statements. An old repeat elsewhere does not block an edit. A moved base, with and without a conflict. A move upwards from one of two repositories shows the other's copy, and the owed removal is listed until it is done. A generated user file and a plain one. No working tree changes except for the target `branch`.
 
 **Acceptance.** A fact recorded from a worktree lands once, at the right level, and a new session in another old worktree of that project reads it without a rebase, also when it was placed in the umbrella. A branch that changed its instructions still reads its own.
