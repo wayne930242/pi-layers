@@ -1,8 +1,9 @@
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { ContextFile } from "./context.ts";
-import { ancestors } from "./disk.ts";
-import { markdownFiles, type RuleInfo, type ScopedRule } from "./rules.ts";
+import { ancestors, expandHome } from "./disk.ts";
+import { distinctDirs, markdownFiles, type RuleInfo, type ScopedRule } from "./rules.ts";
 import { agentDir } from "./trust.ts";
 
 // The `/loads` report: what this session has loaded, by name and size. Reads only; file contents never appear.
@@ -24,11 +25,17 @@ export interface LoadsInput {
 	pending: readonly ScopedRule[];
 }
 
-/** The rule folders other extensions read: the nearest `.claude/rules` and the user's (claude-rules), `.pi/rules` and the agent folder's (stream rules). */
+/** As claude-rules looks: the nearest existing `.claude/rules` from `cwd` up to its git root; outside a repository, `cwd` alone. */
+function nearestClaudeRules(cwd: string): string[] {
+	const up = ancestors(cwd).reverse(), root = up.findIndex((dir) => existsSync(join(dir, ".git")));
+	const found = up.slice(0, root < 0 ? 1 : root + 1).map((dir) => join(dir, ".claude", "rules")).find((dir) => existsSync(dir));
+	return found ? [found] : [];
+}
+
+/** The rule folders other extensions read: `.claude/rules` and the user's (claude-rules), `.pi/rules` and the agent folder's (stream rules). */
 export function otherRuleFiles(cwd: string): string[] {
-	const nearest = ancestors(cwd, homedir()).reverse().map((dir) => markdownFiles(join(dir, ".claude", "rules"))).find((files) => files.length > 0) ?? [];
-	const folders = [join(cwd, ".pi", "rules"), join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "rules"), join(agentDir(), "rules")];
-	return [...new Set([...nearest, ...folders.flatMap((dir) => markdownFiles(dir))])];
+	const config = process.env.CLAUDE_CONFIG_DIR ? resolve(expandHome(process.env.CLAUDE_CONFIG_DIR)) : join(homedir(), ".claude");
+	return distinctDirs([...nearestClaudeRules(cwd), join(cwd, ".pi", "rules"), join(config, "rules"), join(agentDir(), "rules")]).flatMap((dir) => markdownFiles(dir));
 }
 
 const size = (count: number): string => `${count.toLocaleString("en-US")} chars`;

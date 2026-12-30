@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { after, test } from "node:test";
 import { otherRuleFiles } from "../src/loads.ts";
 import { harness } from "./harness.ts";
@@ -20,8 +20,8 @@ rule("typed", "paths: app/**/*.ts");
 rule("stream", "condition: test");
 rule("review", "agents: [reviewer]");
 rule("odd", "agents: reviewer");
-mkdirSync(join(root, ".claude", "rules"), { recursive: true });
-writeFileSync(join(root, ".claude", "rules", "own.md"), "Body of own");
+mkdirSync(join(app, ".claude", "rules"), { recursive: true });
+writeFileSync(join(app, ".claude", "rules", "own.md"), "Body of own");
 
 const skill = (name: string, extra = {}) => ({ name, description: "0123456789", filePath: `/skills/${name}/SKILL.md`, ...extra });
 const base = { contextFiles: [{ path: "/own/AGENTS.md", content: "secret" }], skills: [skill("zeta"), skill("alpha"), skill("quiet", { disableModelInvocation: true })], selectedTools: ["read", "bash"] };
@@ -74,11 +74,18 @@ test("the role decides, and a word filters", async () => {
 	assert.match(await loads({}, async () => {}, "nothing-here"), /Nothing listed here matches "nothing-here"/);
 });
 
-test("of two .claude/rules folders the nearest one counts", () => {
-	const inner = join(app, "inner", ".claude", "rules");
-	mkdirSync(inner, { recursive: true });
-	writeFileSync(join(inner, "near.md"), "near");
-	const files = otherRuleFiles(join(app, "inner"));
-	assert.ok(files.includes(join(inner, "near.md")));
-	assert.ok(!files.includes(join(root, ".claude", "rules", "own.md")));
+test("as claude-rules looks: the nearest .claude/rules up to the git root, even an empty one, and nothing above it", () => {
+	const inner = join(app, "inner"), nested = join(app, "nested"), own = join(app, ".claude", "rules", "own.md");
+	for (const dir of [join(inner, "src"), join(nested, ".git"), join(nested, "src")]) mkdirSync(dir, { recursive: true });
+	assert.ok(otherRuleFiles(join(inner, "src")).includes(own));
+	mkdirSync(join(inner, ".claude", "rules"), { recursive: true });
+	assert.ok(!otherRuleFiles(join(inner, "src")).includes(own), "an empty nearer folder counts");
+	writeFileSync(join(inner, ".claude", "rules", "near.md"), "near");
+	assert.ok(otherRuleFiles(join(inner, "src")).includes(join(inner, ".claude", "rules", "near.md")));
+	assert.ok(!otherRuleFiles(join(nested, "src")).includes(own), "not past a nested repository's root");
+	mkdirSync(join(nested, ".pi"));
+	mkdirSync(join(nested, ".claude", "rules"), { recursive: true });
+	writeFileSync(join(nested, ".claude", "rules", "one.md"), "one");
+	symlinkSync(join(nested, ".claude", "rules"), join(nested, ".pi", "rules"));
+	assert.equal(otherRuleFiles(nested).filter((file) => file.endsWith(`${sep}one.md`)).length, 1);
 });
