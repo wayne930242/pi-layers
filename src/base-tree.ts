@@ -19,19 +19,27 @@ interface Change {
 	from?: string;
 }
 
+function diskEntry(path: string) {
+	try {
+		return lstatSync(path, { throwIfNoEntry: false });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") throw error;
+		return undefined;
+	}
+}
+
 /** Parse NUL-delimited raw records, never Git's quoted display paths. */
-function changes(raw: string): Map<string, Change> {
-	const fields = raw.split("\0"), out = new Map<string, Change>();
+function* changes(raw: string): Generator<[string, Change]> {
+	const fields = raw.split("\0");
 	for (let i = 0; i < fields.length - 1;) {
 		const [, newMode, , newId, status] = fields[i++]!.trim().slice(1).split(" ");
 		const path = fields[i++]!;
 		const after = newMode === "000000" ? undefined : { mode: newMode!, oid: newId! };
 		if (status?.startsWith("R")) {
-			out.set(path, {});
-			out.set(fields[i++]!, { after, from: path });
-		} else out.set(path, { after });
+			yield [path, {}];
+			yield [fields[i++]!, { after, from: path }];
+		} else yield [path, { after }];
 	}
-	return out;
 }
 
 /** One process per repository, including when reading a config or a link discovers more blobs. */
@@ -99,6 +107,7 @@ export async function openTree(root: string, ref: string, signal: AbortSignal): 
 	const rel = (path: string) => relative(root, path).split(sep).join("/");
 	const original = new Map<string, Entry>(), delta = new Map<string, Change>();
 	const added = new Map<string, Set<string>>(), indexed = new Set<string>();
+	let hasDeletion = false;
 	// Start with just instruction paths. A new layer config or link can extend the
 	// index, without walking the repository's source tree on every startup.
 	async function include(paths: string[]) {
@@ -117,7 +126,10 @@ export async function openTree(root: string, ref: string, signal: AbortSignal): 
 		}
 		for (const [path, change] of changes(raw)) {
 			delta.set(path, change);
-			if (!change.after) continue;
+			if (!change.after) {
+				hasDeletion = true;
+				continue;
+			}
 			let dir = root;
 			for (const part of path.split("/")) {
 				if (!added.has(dir)) added.set(dir, new Set());
@@ -132,39 +144,43 @@ export async function openTree(root: string, ref: string, signal: AbortSignal): 
 	const decisions = new Map<string, boolean>();
 	const history = new Map<string, Set<string>>();
 	let scanned = 0;
-	async function landed(name: string, oid?: string) {
+	const renamed = new Map<string, string>();
+	async function scanHistory() {
 		if (scanned < indexed.size) {
 			const paths = [...indexed].slice(scanned).map((path) => rel(path) || ".");
 			scanned = indexed.size;
-			const versions = await git("log", ...diffFlags, "--format=", "--no-renames", "--full-history", "-m", `${fork}..${sha}`, "--", ...paths);
-			const records = versions.split("\0");
-			for (let i = 0; i < records.length - 1; i += 2) {
-				const [, mode, , id] = records[i]!.trim().split(" "), path = records[i + 1]!;
+			const versions = await git("log", ...diffFlags, "--format=", "-M", "--reverse", "--full-history", "-m", `${fork}..${sha}`, "--", ...paths);
+			for (const [path, { after, from }] of changes(versions)) {
 				if (!history.has(path)) history.set(path, new Set());
-				history.get(path)!.add(mode === "000000" ? "" : id!);
+				history.get(path)!.add(after ? `${after.mode}:${after.oid}` : "");
+				if (from) renamed.set(path, renamed.get(from) ?? from);
 			}
 		}
-		return history.get(name)?.has(oid ?? "") ?? false;
 	}
 	async function changed(path: string): Promise<boolean> {
 		const name = rel(path);
 		if (decisions.has(name)) return decisions.get(name)!;
-		const stat = lstatSync(path, { throwIfNoEntry: false });
+		const stat = diskEntry(path);
 		// On a case-insensitive volume AGENTS.MD can alias AGENTS.md. Only
 		// the spelling on disk counts as an untracked file.
 		if (stat && !original.has(name) && /^(AGENTS|CLAUDE)\.md$/i.test(basename(path)) && !readdirSync(dirname(path)).includes(basename(path))) return false;
 		const text = stat?.isSymbolicLink() ? readlinkSync(path) : realDisk.read(path);
 		const oid = text === undefined ? undefined : createHash(sha.length === 64 ? "sha256" : "sha1").update(`blob ${Buffer.byteLength(text)}\0`).update(text).digest("hex");
-		const same = (entry?: Entry) => entry?.oid === oid && (!entry || (entry.mode === "120000") === stat?.isSymbolicLink());
+		const mode = stat?.isSymbolicLink() ? "120000" : stat && (stat.mode & 0o111) ? "100755" : "100644";
+		const entry = original.get(name);
+		let own = entry?.oid !== oid || (entry !== undefined && entry.mode !== mode);
 		// Only versions introduced after the fork count. A deletion is a version too.
-		const own = !same(original.get(name)) && (fork === sha || !await landed(name, oid));
+		if (own && fork !== sha) {
+			await scanHistory();
+			own = !history.get(name)?.has(oid ? `${mode}:${oid}` : "");
+		}
 		decisions.set(name, own);
 		return own;
 	}
 
 	// Resolve one component at a time: a gitlink or a link leaving this repository
 	// switches to the checkout, never to a tree in some other repository.
-	async function locate(path: string, depth = 0): Promise<{ path: string; disk: boolean } | undefined> {
+	async function locate(path: string, depth = 0, request = path): Promise<{ path: string; disk: boolean } | undefined> {
 		if (depth > 32) return undefined;
 		const parts = relative(root, path).split(sep);
 		let here = root;
@@ -173,14 +189,14 @@ export async function openTree(root: string, ref: string, signal: AbortSignal): 
 			const name = rel(here), entry = current(name);
 			if (entry?.mode === "160000" || original.get(name)?.mode === "160000") return { path, disk: true };
 			const last = index === parts.length - 1;
-			if (!last && entry?.mode !== "120000" && !lstatSync(here, { throwIfNoEntry: false })?.isSymbolicLink()) continue;
+			if (!last && entry?.mode !== "120000" && !diskEntry(here)?.isSymbolicLink()) continue;
 			if (await changed(here)) return { path, disk: true };
 			if (entry?.mode === "120000") {
 				const link = await blob(entry.oid);
 				const target = resolve(dirname(here), link, ...parts.slice(index + 1));
-				if (isAbsolute(link) || !under(target, root)) return { path, disk: true };
+				if (isAbsolute(link) || !under(target, root)) return { path: request, disk: true };
 				await include([join(root, relative(root, target).split(sep)[0]!)]);
-				return locate(target, depth + 1);
+				return locate(target, depth + 1, request);
 			}
 		}
 		return { path, disk: false };
@@ -189,8 +205,10 @@ export async function openTree(root: string, ref: string, signal: AbortSignal): 
 		const found = await locate(path);
 		if (!found) return;
 		const key = found.path, name = rel(key), entry = current(name);
-		const from = delta.get(name)?.from;
-		if (!found.disk && from && await changed(join(root, from))) return;
+		// A later rewrite can hide the rename from the endpoint diff.
+		if (!found.disk && entry && !original.has(name) && !delta.get(name)?.from && hasDeletion) await scanHistory();
+		const from = delta.get(name)?.from ?? renamed.get(name);
+		if (!found.disk && from && !current(from) && await changed(join(root, from))) return;
 		const text = found.disk ? realDisk.read(key) : entry ? await blob(entry.oid) : undefined;
 		if (text !== undefined) return { text, key: found.disk ? physical(key) : key, base: !found.disk };
 	}
@@ -207,7 +225,8 @@ export async function openTree(root: string, ref: string, signal: AbortSignal): 
 			for (const name of [...names].sort((a, b) => a.localeCompare(b, "en"))) {
 				const path = join(folder, name), child = await locate(path);
 				if (!child) continue;
-				if (added.has(child.path) || realDisk.kind(child.path) === "dir") await walk(path);
+				const asFile = !child.disk && current(rel(child.path));
+				if (!asFile && (added.has(child.path) || realDisk.kind(child.path) === "dir")) await walk(path);
 				else if (name.endsWith(".md")) {
 					const file = await read(path);
 					if (file) files.set(path, file);

@@ -1,5 +1,6 @@
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import type { Instructions } from "./base.ts";
 import { realDisk } from "./disk.ts";
 import { DEFAULT_RULES, isRecord } from "./layer-config.ts";
 import type { Layer, Resolution } from "./resolver.ts";
@@ -59,19 +60,21 @@ export function resourcePaths(resolution: Resolution, trusted: readonly Layer[])
 export function nativeContextFiles(resolution: Resolution): ContextFile[] {
 	const out: ContextFile[] = [];
 	for (let dir = resolution.location.physical; ; dir = dirname(dir)) {
-		const found = ["AGENTS.md", "CLAUDE.md"].map((name) => join(dir, name)).find((path) => realDisk.kind(path) === "file");
+		const found = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"].map((name) => join(dir, name)).find((path) => realDisk.kind(path) === "file");
 		if (found) out.push({ path: found, content: "" });
 		if (dirname(dir) === dir) return out;
 	}
 }
 
 /** The context files of trusted layers that pi has not loaded itself, each titled with its layer. */
-export function layerContextFiles(trusted: readonly Layer[], loaded: readonly ContextFile[], effective?: Map<string, string | undefined>): ContextFile[] {
-	const have = new Set(loaded.map((file) => realOr(file.path)));
+export function layerContextFiles(trusted: readonly Layer[], loaded: readonly ContextFile[], instructions?: Instructions): ContextFile[] {
+	const effective = instructions?.context;
+	const identity = (path: string) => instructions?.keys.get(path) ?? realOr(path);
+	const have = new Set(loaded.map((file) => identity(file.path)));
 	const out: ContextFile[] = [];
 	for (const layer of trusted) {
 		for (const path of layer.config.context.map((name) => join(layer.root, name))) {
-			const real = realOr(path);
+			const real = identity(path);
 			if (have.has(real)) continue;
 			const text = effective?.has(path) ? effective.get(path) : realDisk.read(path);
 			if (text === undefined) continue;

@@ -78,7 +78,7 @@ export interface ResolvedEvent {
 /** `loaded` is what pi loaded itself, from the last prompt; before one, pi-layers' estimate of it. Context is reported by the same function that injects it. */
 export function view(snapshot: Snapshot, loaded: readonly ContextFile[] = nativeContextFiles(snapshot.resolution)): ResolvedEvent {
 	const rules = [...snapshot.rules.inline, ...snapshot.rules.scoped];
-	const injected = layerContextFiles(snapshot.trusted, loaded, snapshot.instructions?.context).map((file) => file.path);
+	const injected = layerContextFiles(snapshot.trusted, loaded, snapshot.instructions).map((file) => file.path);
 	const layers = snapshot.resolution.layers.map((layer): LayerView => {
 		const trusted = snapshot.trusted.includes(layer);
 		const mine = (paths: string[], declared: string[]) => (trusted ? paths.filter((path) => declared.some((entry) => join(layer.root, entry) === path)) : []);

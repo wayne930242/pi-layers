@@ -74,6 +74,7 @@ To use another ref, set `base` in `pi-layers.json` with the path of the main che
 
 Changes since the merge base win, including uncommitted and ignored files, unless that version already landed on the base.
 Pi’s context files are chosen by folder; an `AGENTS.override.md` keeps that folder on disk.
+With the SDK, pass the loader’s `noContextFiles` setting to `createLayersExtension` too: pi exposes only the resulting list, and an empty project looks the same as disabled discovery.
 Layer `context` and `rules` use the base, but names, skills, prompts, and MCP servers stay on disk.
 Ordinary checkouts read only the disk and start no Git process.
 
@@ -155,7 +156,8 @@ Both the event and the query reply include `ruleDirs: string[]`.
 These are absolute paths in search order: trusted layers from outermost to innermost, then the checkout’s own `.agents/rules` if allowed.
 A listed folder need not exist yet.
 The event and query also include `rules: { path: string; text: string }[]`, with the original frontmatter.
-When the base read finishes, pi-layers emits the event again with the effective rules.
+When the initial base read finishes, pi-layers emits the event again with the effective rules.
+After compaction the new rules take effect with the next prompt, so a continuation using the previous prompt still gets its matching rules.
 Stream extensions that scan `ruleDirs` instead still see the disk versions.
 
 ## License

@@ -134,6 +134,131 @@ test("base file and folder links, config changes only instruction fields; effect
 	assert.ok((h.query() as { rules: { path: string; text: string }[] }).rules.some((r) => r.path.endsWith("t.md") && r.text.includes("stream text")));
 });
 
+test("an enclosing umbrella replaces pi's existing native entry", async (t) => {
+	const fx = buildFixture();
+	t.after(fx.cleanup);
+	const wt = join(fx.umbrella, "worktrees", "service");
+	git(fx.submodule, "worktree", "add", "-qb", "inside", wt);
+	put(join(fx.umbrella, agents), "umbrella advanced");
+	git(fx.umbrella, "commit", "-qam", "instructions");
+	git(fx.umbrella, "update-ref", "refs/remotes/origin/HEAD", "HEAD");
+	git(fx.umbrella, "reset", "--hard", "HEAD^");
+	const h = harness(wt, { trustFile: fx.trusted });
+	await h.start();
+	const result = await h.prompt([file(fx.umbrella), file(wt)]);
+	assert.match(result.systemPrompt, /umbrella advanced/);
+	assert.doesNotMatch(result.systemPrompt, /Umbrella instructions/);
+});
+
+test("base-only layer discovers instructions but not executable resources", async (t) => {
+	const { main, wt, advance, session } = project(t);
+	put(join(main, layer), JSON.stringify({ name: "remote", context: ["doc"], rules: ["extra"], skills: ["skills"], mcpServers: { skip: { command: "skip" } } }));
+	put(join(main, "doc"), "from config");
+	put(join(main, "extra/r.md"), "custom instruction");
+	advance();
+	const h = session();
+	await h.start();
+	const { systemPrompt } = await h.prompt([file(wt)]);
+	assert.match(systemPrompt, /from config/);
+	assert.match(systemPrompt, /custom instruction/);
+	assert.equal(h.mcp.size, 0);
+	assert.equal(await h.discover(), undefined);
+});
+
+test("an ancestor link of the implicit rules directory is followed", async (t) => {
+	const { main, advance, session } = project(t);
+	put(join(main, "policies/rules/new.md"), "ancestor link");
+	symlinkSync("policies", join(main, ".agents"));
+	advance();
+	const h = session();
+	await h.start();
+	assert.match((await h.prompt()).systemPrompt, /ancestor link/);
+});
+
+test("directory and file swaps use the selected tree shape", async (t) => {
+	const { main, wt, advance, session } = project(t, { [layer]: "{}", policy: "stale", [rules + "section.md/a.md"]: "obsolete" });
+	git(main, "rm", "-r", "policy", rules + "section.md");
+	put(join(main, layer), '{"context":["policy/new.md"]}');
+	put(join(main, "policy/new.md"), "new context");
+	put(join(main, rules, "section.md"), "now a file");
+	advance();
+	const h = session();
+	await h.start();
+	const { systemPrompt } = await h.prompt([file(wt)]);
+	assert.match(systemPrompt, /new context/);
+	assert.match(systemPrompt, /now a file/);
+	assert.doesNotMatch(systemPrompt, /obsolete/);
+});
+
+test("escaping link uses original disk file; base-only aliases do not repeat", async (t) => {
+	const { main, wt, session } = project(t, { [layer]: "{}" });
+	git(main, "rm", agents);
+	put(join(main, "docs/common"), "alias body");
+	symlinkSync("docs/link", join(main, agents));
+	symlinkSync("../../outside", join(main, "docs/link"));
+	for (const name of ["one", "two"]) symlinkSync("docs/common", join(main, name));
+	put(join(main, layer), '{"context":["one","two"]}');
+	commit(main);
+	git(main, "update-ref", "refs/remotes/origin/HEAD", "HEAD");
+	const h = session();
+	await h.start();
+	const result = await h.prompt([file(wt)]);
+	assert.equal(result.contextFiles[0]?.content, "old");
+	assert.equal(result.systemPrompt.split("alias body").length, 2);
+});
+
+test("rename then rewrite keeps a changed source; landing requires matching file type", async (t) => {
+	const { main, wt, advance, session } = project(t, { [rules + "a.md"]: "a", [rules + "type.md"]: "was regular" });
+	git(main, "mv", rules + "a.md", rules + "b.md");
+	commit(main);
+	put(join(main, rules, "b.md"), "rewritten");
+	git(main, "rm", rules + "type.md");
+	symlinkSync("dest", join(main, rules, "type.md"));
+	put(join(main, rules, "dest"), "wrong type");
+	advance();
+	put(join(wt, rules, "type.md"), "dest");
+	put(join(wt, rules, "a.md"), "my rule");
+	const h = session();
+	await h.start();
+	const { systemPrompt } = await h.prompt([file(wt)]);
+	assert.match(systemPrompt, /latest/);
+	assert.match(systemPrompt, /my rule/);
+	assert.match(systemPrompt, /dest/);
+	assert.doesNotMatch(systemPrompt, /wrong type|rewritten/);
+});
+
+test("SDK-disabled native context stays absent; disk scanners retain their directories", async (t) => {
+	const { main, wt, advance, session } = project(t, { [layer]: '{"rules":["legacy"]}', "legacy/a.md": "old rule" });
+	put(join(main, layer), '{"rules":["modern"]}');
+	put(join(main, "modern/b.md"), "new rule");
+	advance();
+	const h = session();
+	await h.start();
+	const result = await h.prompt([]);
+	assert.doesNotMatch(result.systemPrompt, /AGENTS.md/);
+	assert.match(result.systemPrompt, /new rule/);
+	assert.ok((h.query() as {ruleDirs: string[]}).ruleDirs.includes(join(wt, "legacy")));
+});
+
+test("compaction switches rules only with the next prompt and rereads winning disk files", async (t) => {
+	const { main, wt, advance, session } = project(t);
+	advance();
+	const h = session();
+	await h.start();
+	const cached = file(wt);
+	await h.prompt([cached]);
+	put(join(main, rules, "next.md"), "next rule");
+	advance("advanced");
+	put(join(wt, agents), "edited locally");
+	await h.fire("session_compact");
+	await report(h);
+	h.base = { selectedTools: [] };
+	assert.doesNotMatch(await report(h, "loads"), /next.md/);
+	const result = await h.prompt([cached]);
+	assert.match(result.systemPrompt, /next rule/);
+	assert.match(result.systemPrompt, /edited locally/);
+});
+
 test("missing-path warnings describe effective, not stale, files", async (t) => {
 	const { main, advance, session } = project(t, { [layer]: '{"context":["arrived.md","absent.md"]}' });
 	put(join(main, "arrived.md"), "new file");

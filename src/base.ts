@@ -4,8 +4,8 @@ import { checkoutOf, logicalOf, placeOf } from "./checkout.ts";
 import { missingPaths, ruleSources, type ContextFile } from "./context.ts";
 import { ancestors, physical, realDisk, under } from "./disk.ts";
 import { DEFAULT_RULES, parseLayerConfig } from "./layer-config.ts";
-import { LAYER_FILE, type Layer } from "./resolver.ts";
-import { distinctDirs, loadRules } from "./rules.ts";
+import { LAYER_FILE, layerCandidates, type Layer } from "./resolver.ts";
+import { loadRules } from "./rules.ts";
 import type { Snapshot } from "./snapshot.ts";
 import { isTrusted } from "./trust.ts";
 
@@ -15,7 +15,7 @@ interface Repository {
 	root: string;
 	logical: string;
 	folders: string[];
-	layers: Layer[];
+	candidates: string[];
 	app: boolean;
 }
 
@@ -24,6 +24,7 @@ export interface Instructions {
 	/** Only folders explicitly present here replace pi's entry. Undefined removes it. */
 	folders: Map<string, ContextFile | undefined>;
 	context: Map<string, string | undefined>;
+	keys: Map<string, string>;
 }
 
 function repositories(s: Snapshot, appTrusted: boolean): Repository[] {
@@ -33,40 +34,48 @@ function repositories(s: Snapshot, appTrusted: boolean): Repository[] {
 	while (checkout.kind === "submodule") checkout = checkoutOf(dirname(checkout.root), realDisk);
 	if (checkout.kind !== "linked") return [];
 	const repos = new Map<string, Repository>();
-	function repo(root: string) {
+	const physicalChain = new Set(ancestors(location.physical));
+	const seen = new Set<string>();
+	for (const dir of layerCandidates(location.physical).reverse()) {
+		const place = checkoutOf(dir, realDisk);
+		if (place.kind === "none") continue;
+		const logicalRoot = logicalOf(dir, realDisk);
+		if (seen.has(logicalRoot)) continue;
+		seen.add(logicalRoot);
+		if (s.untrusted.some((l) => l.root === dir)) continue;
+		const root = place.root, logical = logicalOf(root, realDisk);
+		if (root !== app.root && !isTrusted(s.trust, root, logical)) continue;
 		let item = repos.get(root);
 		if (!item) {
-			item = { root, logical: logicalOf(root, realDisk), app: root === app!.root, folders: [], layers: [] };
+			item = { root, logical, app: root === app.root, folders: [], candidates: [] };
 			repos.set(root, item);
 		}
-		return item;
-	}
-	for (const dir of ancestors(location.physical)) {
-		if (!under(dir, checkout.root)) continue;
-		const place = checkoutOf(dir, realDisk);
-		if (place.kind === "none" || s.untrusted.some((l) => l.root === dir)) continue;
-		if (place.root === app.root || isTrusted(s.trust, place.root, logicalOf(place.root, realDisk))) repo(place.root).folders.push(dir);
-	}
-	for (const layer of s.trusted) {
-		const place = checkoutOf(layer.root, realDisk);
-		if (place.kind !== "none" && !repos.has(place.root) && !isTrusted(s.trust, place.root, logicalOf(place.root, realDisk))) continue;
-		if (place.kind !== "none") repo(place.root).layers.push(layer);
+		if (physicalChain.has(dir)) item.folders.unshift(dir);
+		const refused = !s.trusted.some((layer) => layer.root === dir) && s.resolution.warnings.some((w) => w.path === join(dir, LAYER_FILE));
+		if (!refused && isTrusted(s.trust, dir, logicalRoot)) item.candidates.unshift(dir);
 	}
 	return [...repos.values()];
 }
 
-async function instructionsFor(layer: Layer, tree: BaseTree): Promise<Layer> {
-	const file = await tree.read(join(layer.root, LAYER_FILE));
-	const parsed = parseLayerConfig(file?.text ?? '{"rules":[],"context":[]}', layer.logicalRoot);
+/** Only instruction fields come from Git, even when a new layer has no disk config at all. */
+async function instructionsFor(root: string, disk: Layer | undefined, tree: BaseTree, cwd: string): Promise<Layer | undefined> {
+	const file = await tree.read(join(root, LAYER_FILE));
+	if (!file && !disk) return;
+	const logicalRoot = disk?.logicalRoot ?? logicalOf(root, realDisk);
+	const parsed = parseLayerConfig(file?.text ?? '{"rules":[],"context":[]}', logicalRoot);
 	if ("error" in parsed) throw new Error(`invalid base ${LAYER_FILE}`);
 	const { rules, context, declared } = parsed.config;
-	const fields = [...layer.config.declared.filter((key) => key === "skills" || key === "prompts"), ...declared.filter((key) => key === "rules" || key === "context")];
-	return { ...layer, config: { ...layer.config, rules, context, declared: fields } };
+	const name = disk?.name ?? basename(logicalRoot);
+	const resources = disk?.config ?? { name, skills: [], prompts: [], mcpServers: {}, declared: [] };
+	const fields = [...resources.declared.filter((key) => key === "skills" || key === "prompts"), ...declared.filter((key) => key === "rules" || key === "context")];
+	return { root, logicalRoot, name, viaLogical: !under(cwd, root), config: { ...resources, rules, context, declared: fields } };
 }
 
+const scope = (layer: Layer) => [...layer.config.context, ...layer.config.rules].map((name) => join(layer.root, name.split("/")[0]!));
+
 async function resolveBases(s: Snapshot, repos: Repository[], signal: AbortSignal): Promise<Snapshot> {
-	const instructions: Instructions = { status: [], folders: new Map(), context: new Map() };
-	const layers = new Map<Layer, Layer>();
+	const instructions: Instructions = { status: [], folders: new Map(), context: new Map(), keys: new Map() };
+	const layers = new Map(s.resolution.layers.map((l) => [l.root, l]));
 	const rules = new Map<string, Map<string, Instruction>>();
 	instructions.status = await Promise.all(repos.map(async (repo) => {
 		const configured = s.trust.base?.get(repo.logical);
@@ -78,52 +87,47 @@ async function resolveBases(s: Snapshot, repos: Repository[], signal: AbortSigna
 		if (typeof tree === "string") return `${label}: ${tree}; using disk`;
 		const treeSha = tree.sha.slice(0, 7);
 		function content(path: string, file: Instruction) {
+			instructions.keys.set(path, file.key);
 			return file.base && file.text !== realDisk.read(path) ? `Version of ${ref} at ${treeSha}; the copy on disk differs.\n${file.text}` : file.text;
 		}
 		try {
 			const dirs = new Set(repo.app ? DEFAULT_RULES.map((dir) => join(repo.root, dir)) : []);
-			const scope = (layer: Layer) => [...layer.config.context, ...layer.config.rules].map((name) => join(layer.root, name.split("/")[0]!));
 			await tree.include([
 				...repo.folders.flatMap((dir) => names.map((name) => join(dir, name))),
-				...repo.layers.flatMap((layer) => [join(layer.root, ".pi"), ...scope(layer)]),
-				...dirs,
+				...repo.candidates.map((root) => join(root, ".pi")),
+				...s.trusted.filter((layer) => repo.candidates.includes(layer.root)).flatMap(scope),
+				...(repo.app ? [join(repo.root, ".agents")] : []),
 			]);
-			const native = new Map<string, string>();
 			for (const dir of repo.folders) {
 				const paths = names.map((name) => join(dir, name));
 				let onDisk = realDisk.kind(paths[0]!) === "file";
 				for (const path of paths) onDisk ||= await tree.changed(path);
-				if (onDisk) {
-					const selected = paths.find((path) => realDisk.kind(path) === "file");
-					if (selected) native.set(selected, realDisk.read(selected) ?? "");
-					continue;
-				}
 				instructions.folders.set(dir, undefined);
 				for (const path of paths) {
-					const file = await tree.read(path);
-					if (!file) continue;
-					const text = content(path, file);
-					native.set(path, text);
-					instructions.folders.set(dir, { path, content: text });
+					const text = onDisk ? realDisk.read(path) : undefined;
+					const file = onDisk ? undefined : await tree.read(path);
+					if (text === undefined && !file) continue;
+					instructions.folders.set(dir, { path, content: file ? content(path, file) : text! });
 					break;
 				}
 			}
-			for (const layer of repo.layers) {
-				const effective = await instructionsFor(layer, tree);
-				layers.set(layer, effective);
+			for (const root of repo.candidates) {
+				const effective = await instructionsFor(root, layers.get(root), tree, s.resolution.location.physical);
+				if (!effective) continue;
+				layers.set(root, effective);
 				await tree.include(scope(effective));
 				for (const name of effective.config.context) {
-					const path = join(layer.root, name);
-					const dir = dirname(path);
+					const path = join(root, name), dir = dirname(path);
 					if (names.includes(basename(path)) && repo.folders.includes(dir)) {
 						// The default AGENTS.md must not undo pi's choice of an override or sibling.
-						instructions.context.set(path, native.get(path));
+						const selected = instructions.folders.get(dir);
+						instructions.context.set(path, selected?.path === path ? selected.content : undefined);
 						continue;
 					}
 					const file = await tree.read(path);
 					instructions.context.set(path, file && content(path, file));
 				}
-				for (const name of effective.config.rules) dirs.add(join(layer.root, name));
+				for (const name of effective.config.rules) dirs.add(join(root, name));
 			}
 			for (const dir of dirs) rules.set(dir, await tree.markdown(dir));
 			return `${label} at ${treeSha}`;
@@ -131,16 +135,17 @@ async function resolveBases(s: Snapshot, repos: Repository[], signal: AbortSigna
 			tree.close();
 		}
 	}));
-	const replace = (l: Layer) => layers.get(l) ?? l;
-	const resolution = { ...s.resolution, layers: s.resolution.layers.map(replace) };
-	const trusted = s.trusted.map(replace);
+	const ordered = layerCandidates(s.resolution.location.physical).flatMap((root) => layers.get(root) ?? []);
+	const resolution = { ...s.resolution, layers: ordered };
+	const trusted = ordered.filter((layer) => !s.untrusted.includes(layer));
 	const sources = ruleSources(resolution, trusted, true);
 	const missing = new Map<Layer, string[]>();
 	for (const layer of trusted) {
 		const paths = missingPaths(layer, instructions.context, rules);
 		if (paths.length) missing.set(layer, paths);
 	}
-	return { ...s, resolution, trusted, missing, instructions, rules: loadRules(sources, rules), ruleDirs: distinctDirs(sources.flatMap((source) => source.dirs)) };
+	// ruleDirs intentionally describes the disk for older stream-rule consumers.
+	return { ...s, resolution, trusted, missing, instructions, rules: loadRules(sources, rules) };
 }
 
 /** Publish only whole generations. A late or failed read cannot modify the disk snapshot. */
@@ -157,7 +162,7 @@ export function startBases(s: Snapshot, appTrusted: boolean, timeout: number, wa
 		const reason = error instanceof Error && error.message === "timeout" ? "timeout" : "Git read failed";
 		const message = `${reason}; using disk until compaction`;
 		warn(message);
-		return { ...s, instructions: { status: [message], folders: new Map(), context: new Map() } };
+		return { ...s, instructions: { status: [message], folders: new Map(), context: new Map(), keys: new Map() } };
 	}).finally(() => clearTimeout(timer));
 }
 

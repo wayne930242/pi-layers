@@ -99,7 +99,7 @@ function compute(cwd: string, real: string, disk: Disk, home: string): Resolutio
 		...(place.root ? { checkoutRoot: place.root, repoRoot: place.repo } : {}),
 		...(logical !== real ? { logical } : {}),
 	};
-	const candidates = ordered(ancestors(real, home), standingChain(real, disk, home));
+	const candidates = layerCandidates(real, disk, home);
 	const layers: Layer[] = [];
 	const warnings: LayerWarning[] = [];
 	for (const dir of candidates) {
@@ -118,6 +118,11 @@ function compute(cwd: string, real: string, disk: Disk, home: string): Resolutio
 	const app = place.root && place.repo ? { name: basename(place.repo), root: place.root, logicalRoot: logicalOf(place.root, disk) } : undefined;
 	const inner = new Map(layers.map((layer) => [layer.logicalRoot, layer]));
 	return { location, layers: layers.filter((layer) => inner.get(layer.logicalRoot) === layer), ...(app ? { app } : {}), warnings };
+}
+
+/** Candidate folders include layers whose config may exist only on the fetched base. */
+export function layerCandidates(real: string, disk: Disk = realDisk, home = physical(homedir())): string[] {
+	return ordered(ancestors(real, home), standingChain(real, disk, home));
 }
 
 /**
