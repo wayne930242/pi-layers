@@ -19,13 +19,14 @@ export interface SessionView {
 export const textAfter = (doc: Doc, after: After) => (after.has(doc) ? after.get(doc) : doc.text);
 
 /** Sentences that stand twice in what one session loads: those the edit adds, and those that were there. */
-export function repeats(views: readonly SessionView[], after: After, added: readonly string[]): { blocking: string[]; others: string[] } {
+export function repeats(views: readonly SessionView[], after: After, added: readonly string[], waiting: ReadonlySet<string> = new Set()): { blocking: string[]; others: string[] } {
 	const mine = new Set(added.flatMap((text) => entriesOf("", text).flatMap((entry) => [...sentencesOf(entry.text).keys()])));
 	const blocking = new Set<string>(), others = new Set<string>();
 	for (const view of views) {
 		const places = new Map<string, { sentence: string; at: string[] }>();
 		for (const doc of new Set(view.docs)) {
 			for (const entry of entriesOf(doc.file, textAfter(doc, after) ?? "")) {
+				if (waiting.has(entry.id)) continue; // it goes once the wording that replaces it has landed
 				for (const [key, sentence] of sentencesOf(entry.text)) {
 					const known = places.get(key) ?? { sentence, at: [] };
 					known.at.push(`${entry.file}:${entry.line}`);
@@ -100,6 +101,7 @@ export async function deadReferences(text: string, doc: Doc, level: Level, after
 		places.set(name, paths);
 	}
 	// What the repository ignores, such as a build folder, is never in a version and still real.
+	if (repo.reason?.endsWith("not trusted")) return dead.filter((name) => !found.has(name));
 	const ignored = new Set((await runGit(repo.root, signal, ["check-ignore", "-z", "--stdin"], { input: [...places.values()].flat().map((path) => `${path}\0`).join(""), pathspecs: true, answers: [1, 128] })).out.split("\0"));
 	return dead.filter((name) => !found.has(name) && !places.get(name)!.some((path) => ignored.has(path)));
 }

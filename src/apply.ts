@@ -3,11 +3,11 @@ import { basename, join, relative, sep } from "node:path";
 import { budgetOf, sizeOf } from "./budget.ts";
 import { deadReferences, repeats, type SessionView, textAfter } from "./checks.ts";
 import { cost, type Desk, type Doc, kindOf, type Level, type Repo, tilde, USER } from "./desk.ts";
-import { type Addition, entriesOf, hasEntries, letters, mentions, rewrite, sentencesOf } from "./entries.ts";
+import { type Addition, entriesOf, hasEntries, letters, mentions, rewrite, sentencesOf, statementsOf } from "./entries.ts";
 import { type Change, NEXT } from "./next.ts";
 import { type Ask, describeFinding, type Finding, freshReading } from "./reader.ts";
 import { replaceFile } from "./replace.ts";
-import { type Found, type Match, owedTrailer, type Query, search } from "./search.ts";
+import { type Found, type Match, owedTrailer, parted, type Query, search, slashes } from "./search.ts";
 
 // `apply`: one edit as a whole. Everything is checked on the final state first; then every commit is prepared; then the files and refs move, the new wording before what it replaces.
 
@@ -111,7 +111,7 @@ async function placeOf(desk: Desk, level: Level, edit: Edit, text: string, dropp
 	const doc = await desk.place(path, level.repo), known = level.loads.some((load) => load.doc === doc) ? doc : undefined;
 	if (form !== "skill" && !known && doc.text) throw new Refusal(`${doc.file} exists and is not loaded as a rule of ${level.name}; choose another name`);
 	if (form === "skill") {
-		const taken = desk.options.target === "branch" ? doc.disk !== undefined : doc.repo?.files.has(relative(doc.repo.root, doc.key).split(sep).join("/"));
+		const taken = desk.options.target === "branch" ? doc.disk !== undefined : doc.repo?.files.has(slashes(doc.repo, doc));
 		if (taken) throw new Refusal(`the skill ${file} exists; change it as the project changes its skills`);
 		if (!/^---\n(?=[\s\S]*?^name:\s*\S)(?=[\s\S]*?^description:\s*\S)[\s\S]*?\n---\n/m.test(text)) throw new Refusal("a skill needs a header with name and description");
 		return { doc, level, addition: { text }, skill: true };
@@ -145,7 +145,6 @@ async function viewsOf(desk: Desk, found: Found, place: Place | undefined): Prom
 	return views;
 }
 
-const slashes = (repo: Repo, doc: Doc) => relative(repo.root, doc.key).split(sep).join("/");
 
 export interface Done {
 	report: string;
@@ -206,7 +205,8 @@ export async function apply(desk: Desk, query: Query, edit: Edit, means: Means):
 		const before = sizeOf(level) + unseen, size = sizeOf(level, after, level === chosen ? news : []), budget = budgetOf(desk, level);
 		if (size > budget && size > before) problems.push(`${level.name} would always load ${size} bytes, over its budget of ${budget}. Take ${size - Math.max(budget, before)} bytes out of the same level in this edit, use a cheaper form, or, when nothing there can go, ask the user, who can set "budget" for ${JSON.stringify(tilde(level.logical))} in ${desk.trust.file}`);
 	}
-	const twice = repeats(views, after, added);
+	const waiting = new Set(found.owed.filter(({ landed }) => !landed).map(({ id }) => id));
+	const twice = repeats(views, after, added, waiting);
 	problems.push(...twice.blocking.map((line) => `stands twice in what one session loads: ${line}`));
 	notes.push(...twice.others.map((line) => `an older repeat: ${line}`));
 	if (place) {
@@ -248,14 +248,26 @@ export async function apply(desk: Desk, query: Query, edit: Edit, means: Means):
 	// Prepare every commit before anything moves.
 	const date = means.today ?? new Date().toLocaleDateString("sv");
 	const owed = [...all.values()].filter((match) => goes(match) && match.open !== "added" && later(match.doc));
+	const holder = place?.doc.write === "commit" ? place.doc.repo : undefined, trailers: string[] = [];
+	if (holder) {
+		const { doc } = place!, before = statementsOf(doc.text), mine = statementsOf(text!), others = new Set(restored.map(({ text }) => text));
+		const news = [...statementsOf(after.get(doc)!)].filter(([hash, one]) => mine.has(hash) || (!before.has(hash) && !others.has(one))).map(([hash]) => `${slashes(holder, doc)}#${hash}`);
+		const answers = new Map(dropped.filter((match) => match.doc.repo === holder && match.open !== "removed").flatMap((match) => [...statementsOf(match.text).keys()].map((hash) => [hash, given.get(match.id)!.answer] as const)));
+		for (const match of owed) trailers.push(owedTrailer(holder, match, found.levels[0]!, news));
+		// Wording that others wait for and this edit words anew: they wait for the new one from here on. What it removes, nobody waits for.
+		for (const match of found.owed) {
+			const words = match.holder === holder && !goes(match) ? match.wording.map((one) => ({ one, answer: answers.get(parted(one).hash) })) : [];
+			if (!words.some(({ answer }) => answer) || words.some(({ answer }) => answer === "remove")) continue;
+			trailers.push(owedTrailer(holder, match, found.levels[0]!, [...words.filter(({ answer }) => !answer).map(({ one }) => one), ...news]));
+		}
+	}
 	const order = repos.sort((a, b) => Number(b === place?.doc.repo) - Number(a === place?.doc.repo));
 	const commits: { repo: Repo; commit: string }[] = [];
 	for (const repo of order) {
 		const changes = new Map<string, Change>();
 		for (const [doc, text] of now) if (doc.repo === repo) changes.set(slashes(repo, doc), { text, mode: repo.files.get(slashes(repo, doc)) ?? "100644" });
-		const trailers = repo === place?.doc.repo ? owed.map((match) => owedTrailer(repo, match, found.levels[0]!)) : [];
 		const subject = reason.split("\n")[0]!, short = subject.length > 60 ? `${[...subject].slice(0, 57).join("")}...` : subject;
-		const message = [`docs: ${short}`, ...(reason === short ? [] : [reason]), `Date: ${date}${trailers.map((line) => `\n${line}`).join("")}`].join("\n\n");
+		const message = [`docs: ${short}`, ...(reason === short ? [] : [reason]), `Date: ${date}${(repo === holder ? trailers : []).map((line) => `\n${line}`).join("")}`].join("\n\n");
 		commits.push({ repo, commit: await repo.next.commit(repo.tip!.on, changes, `${message}\n`) });
 	}
 	const written: string[] = [];

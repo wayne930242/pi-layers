@@ -287,12 +287,13 @@ export class Desk {
 				if (slot.startsWith("rule ")) doc.rule = true;
 				loads.push({ doc, kind: kindOf(doc.text) });
 			}
-			const first = [...files].find(([slot, { key }]) => !slot.startsWith("rule ") && this.docs.get(key)!.repo === repo && !nested(repo, key))?.[0];
+			// Sessions below a layer that lists its context load nothing beside the list, whichever file pi picks for a session in the folder itself.
+			const only = config?.declared.includes("context") && contexts.length ? contexts : undefined, mine = only?.filter((path) => !nested(repo, path));
+			const first = [...files].find(([slot, { key, path }]) => !slot.startsWith("rule ") && (!mine || mine.includes(path)) && this.docs.get(key)!.repo === repo && !nested(repo, key))?.[0];
 			// A context file this session does not load is still the one to go on with: a second name beside it would hide it, or be hidden.
 			const there = (path: string) => (repo?.trees && !session ? repo.files.has(slashes(relative(repo.root, path))) : realDisk.kind(path) === "file");
-			// Where the layer lists files of submodules alone, sessions below it would not load a file beside them.
-			const foreign = config?.declared.includes("context") && contexts.length > 0 && contexts.every((path) => nested(repo, path)) ? contexts[0] : undefined;
-			const context = first ? this.docs.get(files.get(first)!.key)! : await this.place(foreign ?? names.map((name) => join(dir, name)).find(there) ?? contexts.find((path) => !nested(repo, path)) ?? join(dir, "AGENTS.md"), repo);
+			// Where all of the list is in submodules, `place` refuses.
+			const context = first ? this.docs.get(files.get(first)!.key)! : await this.place(mine ? mine.find(there) ?? mine[0] ?? only![0]! : names.map((name) => join(dir, name)).find(there) ?? join(dir, "AGENTS.md"), repo);
 			const listed = (session?.resolution.layers.find((layer) => layer.root === dir)?.config.skills ?? this.skillsOf(dir)).map((name) => join(dir, name));
 			const skills = [...listed, ...(top ? [".agents/skills", ".pi/skills"] : []).map((name) => join(dir, name))];
 			// New wording for this level stays in its own repository, in a folder the layer lists: sessions below it load no other. Where all of those are in submodules, `place` refuses.

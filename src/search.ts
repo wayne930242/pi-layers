@@ -4,14 +4,17 @@ import { budgetOf, sizeOf } from "./budget.ts";
 import { decoded } from "./checks.ts";
 import { type Desk, type Doc, type Level, type Repo, type Target, tilde, USER } from "./desk.ts";
 import { expandHome, physical } from "./disk.ts";
-import { type Entry, entriesOf, mentions, sentencesOf } from "./entries.ts";
+import { type Entry, entriesOf, mentions, sentencesOf, statementsOf } from "./entries.ts";
 import { NEXT } from "./next.ts";
 
 // `look`: what every level says on a matter. `apply` runs the same search again, so an answer always meets the text it was given for.
 
 export const LIMIT = 8 * 1024;
 export const OWED = "Removes";
-const ENTRY_ID = /^[0-9a-f]{8}(?:-\d+)?$/;
+const ENTRY_ID = /^[0-9a-f]{8}(?:-\d+)?$/, WORDING = /^.+#[0-9a-f]{8}$/;
+/** The two parts of `<file>#<hash>`. */
+export const parted = (one: string) => ({ path: one.slice(0, -9), hash: one.slice(-8) });
+export const slashes = (repo: Repo, doc: Doc) => relative(repo.root, doc.key).split(sep).join("/");
 
 export interface Match extends Entry {
 	doc: Doc;
@@ -20,7 +23,10 @@ export interface Match extends Entry {
 }
 
 export interface Owed extends Match {
-	commit: string;
+	/** The repository the new wording goes to. */
+	holder: Repo;
+	/** What has to stand in its base before the entry may go: `<file>#<hash of the statement>` each. */
+	wording: string[];
 	landed: boolean;
 }
 
@@ -43,12 +49,12 @@ export interface Found {
 
 const between = (from: string, to: string) => encodeURI(relative(from, to).split(sep).join("/")) || ".";
 
-/** `Removes: <repository> <file> <entry id>`; the repository as seen from the one that holds the commit, and of a user file only its name, so that no local path is published. */
-export function owedTrailer(holder: Repo, match: Match, user: Level): string {
+/** `Removes: <repository> <file> <entry id> <file>#<hash>...`; the repository as seen from the one that holds the commit, and of a user file only its name, so that no local path is published. The rest names the wording it waits for. */
+export function owedTrailer(holder: Repo, match: Match, user: Level, wording: readonly string[]): string {
 	const { doc, id } = match, { repo, key } = doc;
-	const own = !repo || user.loads.some((load) => load.doc === doc), path = own ? basename(key) : relative(repo.root, key).split(sep).join("/");
+	const own = !repo || user.loads.some((load) => load.doc === doc), path = own ? basename(key) : slashes(repo, doc);
 	const published = entriesOf(path, doc.text)[entriesOf(doc.file, doc.text).findIndex((entry) => entry.id === id)]!.id;
-	return `${OWED}: ${own ? USER : between(holder.logical, repo.logical)} ${encodeURI(path)} ${published}`;
+	return `${OWED}: ${own ? USER : between(holder.logical, repo.logical)} ${encodeURI(path)} ${published} ${wording.map(encodeURI).join(" ")}`;
 }
 
 /** The entry a trailer names. Its id there is made from the path in the repository alone, since the name of a repository differs between checkouts and sessions. */
@@ -57,50 +63,41 @@ const named = (doc: Doc | undefined, path: string, id: string) => {
 	return at < 0 ? undefined : entriesOf(doc!.file, doc!.text)[at];
 };
 
-/** Whether a commit's wording has landed, itself or in a later commit of the branch that holds it or replaced it; undefined when a later one took it, or a part of it, back. */
-async function hasLanded({ next, ref, tip }: Repo, commit: string): Promise<boolean | undefined> {
-	if (await next.landed(commit, tip!.base)) return true;
-	// The header of a rule is no wording: it stays when a statement below it goes.
-	const said = (text: string) => entriesOf("", text).map((entry) => entry.text).filter((entry) => !entry.startsWith("---\n"));
-	const change = async (at: string) => {
-		const files = await next.changed(at), before = new Set(files.flatMap((file) => said(file.before))), after = new Set(files.flatMap((file) => said(file.after)));
-		return { gone: (text: string) => before.has(text) && !after.has(text), added: [...after].filter((text) => !before.has(text)) };
-	};
-	const later = await next.after(commit, ref);
-	let wording = (await change(commit)).added;
-	for (const at of later) {
-		const { gone, added } = await change(at);
-		if (!wording.some(gone)) continue;
-		// Some of it went. What came in its place, if anything, speaks for it from here on.
-		if (!added.length) return undefined;
-		wording = [...wording.filter((text) => !gone(text)), ...added];
+/** Whether wording stands in the base: false while a part of it is on `agents/next` only, undefined when a part of it is on neither. Only what the files say now counts, however it got there. */
+async function hasLanded(desk: Desk, holder: Repo, wording: readonly string[], base: (path: string) => Promise<string>): Promise<boolean | undefined> {
+	let landed = true;
+	for (const one of wording) {
+		const { path, hash } = parted(one), doc = await desk.at(holder, path) ?? await desk.heir(holder, path);
+		if (doc && statementsOf(doc.text).has(hash)) landed &&= statementsOf(await base(slashes(holder, doc))).has(hash);
+		// An edit that did not merge with the base is in none of the files yet.
+		else if (holder.tip!.conflicts.some(({ branch }) => statementsOf(branch).has(hash))) landed = false;
+		else return undefined;
 	}
-	for (const at of later) if (await next.landed(at, tip!.base)) return true;
-	return false;
+	return landed;
 }
 
 async function owedOf(desk: Desk, repos: Repo[], user: Level): Promise<Owed[]> {
-	const out = new Map<string, Owed>(), settled = new Map<string, Promise<boolean | undefined>>();
-	const landed = (holder: Repo, commit: string) => settled.get(commit) ?? settled.set(commit, hasLanded(holder, commit)).get(commit)!;
+	const out = new Map<string, Owed>();
 	for (const holder of repos) {
 		if (!holder.tip) continue;
-		for (const { commit, values } of await holder.next.trailers(OWED, holder.ref)) {
-			for (const value of values) {
-				const [place, path, id] = value.split(" ").map(decoded);
-				// Others may use a trailer of this name for something else.
-				if (!place || !path || !id || !ENTRY_ID.test(id)) continue;
-				let doc: Doc | undefined;
-				if (place === USER) doc = user.loads.find(({ doc }) => basename(doc.key) === path && named(doc, path, id))?.doc;
-				else {
-					const logical = resolve(holder.logical, place);
-					if (!desk.repos.has(logical) && !existsSync(join(logical, ".git"))) continue;
-					doc = await desk.at(await desk.repo(logical), path);
-				}
-				const entry = named(doc, path, id);
-				if (!entry || out.has(entry.id)) continue;
-				const state = await landed(holder, commit);
-				if (state !== undefined) out.set(entry.id, { ...entry, doc: doc!, commit, landed: state });
+		const { next, tip } = holder, texts = new Map<string, Promise<string>>(), settled = new Map<string, Promise<boolean | undefined>>();
+		const base = (path: string) => texts.get(path) ?? texts.set(path, next.text(tip.base, path)).get(path)!;
+		const landed = (key: string, wording: string[]) => settled.get(key) ?? settled.set(key, hasLanded(desk, holder, wording, base)).get(key)!;
+		for (const value of (await next.trailers(OWED, holder.ref)).flat()) {
+			const [place, path, id, ...wording] = value.split(" ").map(decoded);
+			// Others may use a trailer of this name for something else.
+			if (!place || !path || !id || !ENTRY_ID.test(id) || !wording.length || !wording.every((one) => WORDING.test(one))) continue;
+			let doc: Doc | undefined;
+			if (place === USER) doc = user.loads.find(({ doc }) => basename(doc.key) === path && named(doc, path, id))?.doc;
+			else {
+				const logical = resolve(holder.logical, place);
+				if (!desk.repos.has(logical) && !existsSync(join(logical, ".git"))) continue;
+				doc = await desk.at(await desk.repo(logical), path);
 			}
+			const entry = named(doc, path, id);
+			if (!entry || out.get(entry.id)?.landed) continue;
+			const state = await landed(wording.join(" "), wording);
+			if (state !== undefined) out.set(entry.id, { ...entry, doc: doc!, holder, wording, landed: state });
 		}
 	}
 	return [...out.values()];

@@ -157,7 +157,13 @@ A finding sends the edit back. The writer cannot wave it through. After the thir
 - The tool does not push. The agent delivers the branch the way the project delivers any change, so the project's own hooks, checks and reviews apply.
 - The commit message gives the reason and the date in neutral words, never a quote from the conversation or a path of this computer: others can read the repository.
 
-**Several repositories.** One commit each. The new wording lands first and the old copies go after it has landed, so nothing is missing in between. The first commit lists what is owed as trailers, `Removes: <repository> <file> <entry id>`. `look` reads them in the history of `agents/next`, local and remote, since a squash merge drops them from the base, and shows each one whose commit, or a later one of the branch, has landed until the entry is gone. Wording that a later commit took back without other text owes nothing. The id in the line is made from the path in the repository, so every checkout finds the entry.
+**Several repositories.** One commit each. The new wording lands first and the old copies go after it has landed, so nothing is missing in between. The first commit lists what is owed as trailers, `Removes: <repository> <file> <entry id> <file>#<hash>...`: the copy, and each statement it waits for. `look` reads them in the history of `agents/next`, local and remote, since a squash merge drops them from the base. What the files say now decides, however it got there:
+
+- all of the wording stands in the base: the removal is due, until the copy is gone;
+- a part of it stands on `agents/next` only: the removal waits;
+- a part of it stands on neither, because it was taken back or worded anew by hand: nothing is owed, and the copy is an entry like any other.
+
+An edit that words waiting wording anew hands its removals on to the new wording. A wrong guess leaves a copy too many, never one too few. The ids are made from the path in the repository, so every checkout finds the entry.
 
 ### User level
 

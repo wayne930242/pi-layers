@@ -45,12 +45,10 @@ export interface NextBranch {
 	/** Where the branch is checked out. */
 	checkedOut(): Promise<string | undefined>;
 	move(commit: string, expected: string): Promise<void>;
-	/** The commits of the branch, local and remote, whose message has this trailer. */
-	trailers(key: string, ref: string): Promise<{ commit: string; values: string[] }[]>;
-	/** The commits of the branch, local and remote, that go on from this one. */
-	after(commit: string, ref: string): Promise<string[]>;
-	/** The files an edit's commit changed, with their text before and after it; none for a merge. */
-	changed(commit: string): Promise<{ path: string; before: string; after: string }[]>;
+	/** The values of this trailer in each commit of the branch, local and remote, that has it. */
+	trailers(key: string, ref: string): Promise<string[][]>;
+	/** A file at a commit; empty where there is none. */
+	text(commit: string, path: string): Promise<string>;
 	/** Whether merging `commit` into the base gives the base's own tree, at its tip or at a commit since they parted. */
 	landed(commit: string, base: string): Promise<boolean>;
 	close(): Promise<void>;
@@ -188,20 +186,10 @@ export function nextBranch(root: string, signal: AbortSignal): NextBranch {
 		async trailers(key, ref) {
 			const { local, fetched } = await tips(ref), from = [local, fetched].filter(Boolean);
 			if (!from.length) return [];
-			const out = await here(["log", "-z", `--grep=^${key}: `, `--format=%H%n%(trailers:key=${key},valueonly,unfold)`, ...from]);
-			return out.split("\0").filter(Boolean).map((record) => {
-				const [commit, ...values] = record.trim().split("\n");
-				return { commit: commit!, values: values.filter(Boolean) };
-			});
+			const out = await here(["log", "-z", `--grep=^${key}: `, `--format=%(trailers:key=${key},valueonly,unfold)`, ...from]);
+			return out.split("\0").map((values) => values.split("\n").filter(Boolean));
 		},
-		async after(commit, ref) {
-			const { local, fetched } = await tips(ref);
-			return (await here(["rev-list", "--reverse", "--ancestry-path", ...[local, fetched].filter(Boolean), `^${commit}`])).split("\n").filter(Boolean);
-		},
-		async changed(commit) {
-			const paths = (await here(["diff-tree", "-r", "-z", "--no-renames", "--name-only", "--no-commit-id", commit])).split("\0").filter(Boolean);
-			return Promise.all(paths.map(async (path) => ({ path, before: await text(`${commit}^`, path), after: await text(commit, path) })));
-		},
+		text,
 		close: async () => {
 			if (folder) await rm((await folder).dir, { recursive: true, force: true });
 		},

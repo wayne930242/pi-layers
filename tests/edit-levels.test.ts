@@ -18,7 +18,7 @@ test("a statement moved up: both copies are shown, then owed until the new wordi
 	assert.match(report, /Owed once this has landed/);
 	assert.equal(next(root), "Umbrella intro line.\n\n- Merge by squash, with one approval.\n");
 	assert.deepEqual([ref(a, NEXT), ref(b, NEXT)], ["", ""]);
-	assert.deepEqual(read(root, "log", "-1", "--format=%(trailers:key=Removes,valueonly)", NEXT).split("\n").map((line) => line.replace(/ \w+$/, "")), ["apps/a AGENTS.md", "apps/b AGENTS.md"]);
+	assert.deepEqual(read(root, "log", "-1", "--format=%(trailers:key=Removes,valueonly)", NEXT).split("\n").map((line) => line.replace(/ \w+ \S+$/, "")), ["apps/a AGENTS.md", "apps/b AGENTS.md"]);
 
 	const early = await look(h, ask), copies = (text: string) => ids(text, (entry) => (/^umbrella\/apps\//.test(entry) ? "remove" : "keep"));
 	assert.match(early, /2 removals wait/);
@@ -94,7 +94,7 @@ test("a statement moved from the user to a project: his file waits for the landi
 	put(join(agent, "AGENTS.md"), "Stay brief.\n\nKeep a changelog in every web project.\n");
 	await edit(h, ask, { text: "- Keep a changelog for this project.", answer: () => "replace" });
 	assert.match(userText(), /changelog/);
-	assert.match(read(main, "log", "-1", "--format=%B", NEXT), /\nRemoves: user AGENTS\.md [0-9a-f]{8}$/);
+	assert.match(read(main, "log", "-1", "--format=%B", NEXT), /\nRemoves: user AGENTS\.md [0-9a-f]{8} AGENTS\.md#[0-9a-f]{8}$/);
 	land(main);
 	await edit(h, ask, { answer: (entry) => (entry.includes("every web project") ? "remove" : "keep") });
 	assert.equal(userText(), "Stay brief.\n");

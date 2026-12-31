@@ -107,6 +107,9 @@ export function entriesOf(file: string, text: string): Entry[] {
 	return blocks.flatMap((block, i) => (ids[i] ? [{ id: ids[i], file, line: block.line, text: block.text }] : []));
 }
 
+/** What a file says: each entry's text by a short hash of it. The header is no statement; it stays when what is below it goes. */
+export const statementsOf = (text: string) => new Map(blocksOf(text).blocks.filter((block) => isEntry(block) && block.kind !== "header").map(({ text }) => [hash(text), text]));
+
 export interface Addition {
 	text: string;
 	/** Takes the place of this entry, which is dropped as well. */
