@@ -268,6 +268,99 @@ test("wording taken back while other wording is added, or while a conflict is se
 	assert.doesNotMatch(await seen(), /owed|wait/);
 });
 
+const squash = "- Merge by squash, with one approval.", zzz = (root: string) => ({ words: ["zzz"], level: root });
+
+test("a wider condition of a stream rule has to land before the copy it covers may go", async (t) => {
+	const rule = (condition: string) => `---\ncondition: ${condition}\nblocks: [git push --force]\nallows: [git push]\n---\nDo not overwrite the history of a shared branch.`;
+	const { h, root, a } = umbrella(t, { "AGENTS.md": "Umbrella intro line.\n", ".pi/layer.json": '{"rules":[".pi/rules"]}', ".pi/rules/no-force.md": `${rule("push --force")}\n` });
+	h.on("pi-layers:check-stream-rule", (data) => (data as { reply(value: unknown): void }).reply([]));
+	save(a, { "AGENTS.md": "- Never push a refspec with a leading plus sign; it rewrites shared history.\n" });
+	publish(a);
+	await edit(h, { words: ["history", "condition"], level: root }, { form: "stream", file: "no-force", text: rule("push (--force|.* \\+)"), answer: () => "replace" });
+	assert.match(await look(h, zzz(root)), /1 removal waits/);
+	deliver["fast-forward"](root);
+	publish(root);
+	assert.match(await look(h, zzz(root)), /still owed[^]*plus sign/);
+});
+
+test("a statement moved to a wider heading has to land there before its copies may go", async (t) => {
+	const { h, root } = umbrella(t, { "AGENTS.md": `# All projects\n\n- Umbrella intro line.\n\n# Only project b\n\n${squash}\n` });
+	await edit(h, { words: ["squash"], level: root }, { text: squash, under: "All projects", answer: (entry) => (entry.includes("apps/b") ? "remove" : "replace") });
+	assert.match(await look(h, zzz(root)), /2 removals wait/);
+});
+
+test("a copy merged a second time waits for the second wording too", async (t) => {
+	const { h, root, a } = umbrella(t), ask = { words: ["squash"], level: root };
+	save(a, { "AGENTS.md": "- Merge by squash, with one approval, after the changelog has its line.\n" });
+	publish(a);
+	await edit(h, ask, { text: squash, answer: () => "merge" });
+	deliver["fast-forward"](root);
+	publish(root);
+	await edit(h, ask, { text: "- Add a line to the changelog before each merge.", answer: (entry) => (entry.includes("apps/a") ? "merge" : "keep") });
+	const found = await look(h, zzz(root));
+	assert.match(found, /1 removal waits/);
+	assert.doesNotMatch(found.slice(found.indexOf("still owed")), /after the changelog/);
+	await refused([a], async () => h.tool("layers_edit", { action: "apply", reason: "x", answers: ids(await look(h, ask), (entry) => (entry.includes("apps/a") ? "remove" : "keep")) }), /has not landed yet/);
+});
+
+test("a statement that went up and came back down is not offered for removal in both places", async (t) => {
+	const { h, root, a, b } = umbrella(t), ask = { words: ["squash"], level: root };
+	await edit(h, ask, { text: squash, answer: () => "replace" });
+	deliver["fast-forward"](root);
+	publish(root);
+	await edit(h, ask, { answer: (entry) => (entry.startsWith("umbrella/AGENTS") ? "keep" : "remove") });
+	for (const repo of [a, b]) {
+		git(repo, "checkout", "-q", "--detach");
+		deliver["fast-forward"](repo);
+		publish(repo);
+	}
+	await edit(h, { ...ask, level: a }, { text: squash, answer: () => "replace" });
+	deliver["fast-forward"](a);
+	publish(a);
+	assert.doesNotMatch(await look(h, zzz(a)), /still owed/);
+	assert.match(await look(h, { ...ask, level: a }), /Entries \(2\)/);
+});
+
+test("wording sent again without its bullet still names what a new copy waits for", async (t) => {
+	const { h, root, b } = umbrella(t), ask = { words: ["squash", "colleague"], level: root };
+	save(b, { "AGENTS.md": "- One colleague approves, then everything becomes a single commit.\n" });
+	publish(b);
+	await edit(h, { ...ask, words: ["squash"] }, { text: squash, answer: () => "replace" });
+	await edit(h, ask, { text: squash.slice(2), answer: (entry) => (entry.includes("apps/a") ? "keep" : "replace") });
+	assert.match(await look(h, zzz(root)), /2 removals wait/);
+});
+
+test("a copy no edit has linked goes only once what stays in its place is in the base", async (t) => {
+	const { h, root, b } = umbrella(t), ask = { words: ["squash", "colleague"], level: root };
+	save(b, { "AGENTS.md": "- One colleague approves, then everything becomes a single commit.\n- Something else of b.\n" });
+	publish(b);
+	await edit(h, { ...ask, words: ["squash"] }, { text: squash, answer: () => "replace" });
+	const drop = async (words: string[]) => h.tool("layers_edit", { action: "apply", reason: "x", answers: ids(await look(h, { words, level: root }), (entry) => (entry.includes("apps/b") ? "remove" : "keep")) });
+	await refused([root, b], () => drop(ask.words), /stays until \[\w+\] in umbrella\/AGENTS\.md, which is on agents\/next only, has landed/);
+	// Words that only this one holds: nothing to do with the other.
+	await edit(h, { words: ["something else"], level: root }, { answer: () => "remove" });
+	deliver["fast-forward"](root);
+	publish(root);
+	await edit(h, ask, { answer: (entry) => (entry.includes("apps/b") ? "remove" : "keep") });
+	assert.doesNotMatch(next(b), /colleague|Something else/);
+});
+
+test("a statement in an unlisted file is replaced in a file the layer lists", async (t) => {
+	const { root, session } = umbrella(t, { "AGENTS.md": "Umbrella intro line.\n\n- Squash every merge in this folder.\n", "docs/house.md": "Shared house rules.\n", ".pi/layer.json": '{"context":["docs/house.md"]}' });
+	await edit(session(root), { words: ["squash"], level: root }, { text: squash, answer: () => "replace" });
+	assert.match(next(root, "docs/house.md"), /with one approval/);
+	assert.doesNotMatch(next(root), /squash/i);
+});
+
+for (const value of ["apps/a AGENTS.md ID ../../x/AGENTS.md#01234567", "apps/a AGENTS.md ID a%00b#01234567", "apps/a ../../x 01234567 AGENTS.md#01234567", "apps/a a%00b 01234567 AGENTS.md#01234567"])
+	test(`a trailer the tool could not have written is passed over: ${value}`, async (t) => {
+		const { h, root } = umbrella(t);
+		await edit(h, { words: ["squash"], level: root }, { text: squash, answer: () => "replace" });
+		const id = /AGENTS\.md (\w{8})/.exec(read(root, "log", "-1", "--format=%b", NEXT))![1]!;
+		git(root, "update-ref", NEXT, read(root, "commit-tree", `${NEXT}^{tree}`, "-p", NEXT, "-m", "x", "-m", `Removes: ${value.replace("ID", id)}`).trim());
+		assert.match(await look(h, zzz(root)), /2 removals wait/);
+	});
+
 test("removals of two statements wait for both, also when one of them is worded anew", async (t) => {
 	const { h, root, a } = umbrella(t), ask = { words: ["squash", "ticket"], level: root }, seen = () => look(h, { words: ["zzz"], level: root });
 	save(a, { "AGENTS.md": "- Merge by squash, with one approval.\n- Branch names start with the ticket.\n" });

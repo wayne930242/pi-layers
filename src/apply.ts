@@ -7,7 +7,7 @@ import { type Addition, entriesOf, hasEntries, letters, mentions, rewrite, sente
 import { type Change, NEXT } from "./next.ts";
 import { type Ask, describeFinding, type Finding, freshReading } from "./reader.ts";
 import { replaceFile } from "./replace.ts";
-import { type Found, type Match, owedTrailer, parted, type Query, search, slashes } from "./search.ts";
+import { type Found, inBase, type Match, owedTrailer, parted, type Query, search, slashes } from "./search.ts";
 
 // `apply`: one edit as a whole. Everything is checked on the final state first; then every commit is prepared; then the files and refs move, the new wording before what it replaces.
 
@@ -99,7 +99,7 @@ async function placeOf(desk: Desk, level: Level, edit: Edit, text: string, dropp
 	const at = (doc: Doc) => dropped.find((match) => match.doc === doc && !match.open)?.id;
 	if (form === "sentence") {
 		if (paths?.length || file) throw new Refusal('"file" and "paths" belong to a rule');
-		const replaced = dropped.find(({ doc, open }) => !open && level.loads.some((load) => load.doc === doc && load.kind === "always"));
+		const replaced = dropped.find(({ doc, open }) => !open && level.loads.some((load) => load.doc === doc && load.kind === "always" && !load.here));
 		// A generated user file takes new wording in its first source only.
 		const doc = under === undefined && replaced && level.name !== USER ? replaced.doc : level.context;
 		return { doc, level, addition: { text, at: under === undefined ? at(doc) : undefined, under } };
@@ -163,6 +163,12 @@ export async function apply(desk: Desk, query: Query, edit: Edit, means: Means):
 	if (!text && !dropped.length && !restored.length) throw new Refusal("nothing to do: no new text, and every entry is kept");
 	const wording = dropped.filter(({ id, open }) => open !== "added" && given.get(id)!.answer !== "remove");
 	if (!text && wording.length) throw new Refusal(`merge and replace need the new text: ${wording.map(({ id }) => id).join(", ")}`);
+	// Nothing takes the place of what goes here, so what stays elsewhere has to be in force already.
+	if (!text) for (const kept of found.matches) {
+		const lost = dropped.find(({ doc, open }) => open !== "added" && doc.repo !== kept.doc.repo);
+		if (!lost || goes(kept) || !kept.doc.repo?.tip || await inBase(kept)) continue;
+		throw new Refusal(`[${lost.id}] stays until [${kept.id}] in ${kept.doc.file}, which is on ${NEXT} only, has landed. If the two have nothing to do with each other, look again with words that only the first one holds`);
+	}
 	const place = text ? await placeOf(desk, chosen, edit, text, dropped) : undefined;
 
 	// The new state of every file.
@@ -250,9 +256,11 @@ export async function apply(desk: Desk, query: Query, edit: Edit, means: Means):
 	const owed = [...all.values()].filter((match) => goes(match) && match.open !== "added" && later(match.doc));
 	const holder = place?.doc.write === "commit" ? place.doc.repo : undefined, trailers: string[] = [];
 	if (holder) {
-		const { doc } = place!, before = statementsOf(doc.text), mine = statementsOf(text!), others = new Set(restored.map(({ text }) => text));
-		const news = [...statementsOf(after.get(doc)!)].filter(([hash, one]) => mine.has(hash) || (!before.has(hash) && !others.has(one))).map(([hash]) => `${slashes(holder, doc)}#${hash}`);
-		const answers = new Map(dropped.filter((match) => match.doc.repo === holder && match.open !== "removed").flatMap((match) => [...statementsOf(match.text).keys()].map((hash) => [hash, given.get(match.id)!.answer] as const)));
+		const { doc } = place!, mine = new Set(statementsOf(text!).values()), others = new Set(restored.map(({ text }) => text));
+		// What stood there and stays is not of this edit; what it says in the same words again is.
+		const stays = new Set(entriesOf(doc.file, doc.text).filter(({ id }) => !dropped.some((match) => match.id === id)).map(({ said }) => said));
+		const news = [...statementsOf(after.get(doc)!)].filter(([hash, one]) => mine.has(one) || (!stays.has(hash) && !others.has(one))).map(([hash]) => `${slashes(holder, doc)}#${hash}`);
+		const answers = new Map(dropped.filter((match) => match.doc.repo === holder && match.open !== "removed").map((match) => [match.said, given.get(match.id)!.answer] as const));
 		for (const match of owed) trailers.push(owedTrailer(holder, match, found.levels[0]!, news));
 		// Wording that others wait for and this edit words anew: they wait for the new one from here on. What it removes, nobody waits for.
 		for (const match of found.owed) {

@@ -51,6 +51,8 @@ export interface Doc {
 export interface Load {
 	doc: Doc;
 	kind: "always" | "path" | "stream";
+	/** Only a session in the folder itself loads it: the layer lists its context, and not this. */
+	here?: true;
 }
 
 export interface Level {
@@ -279,16 +281,16 @@ export class Desk {
 			await this.include(repo, [...names.map((name) => join(dir, name)), ...contexts, ...ruleDirs]);
 			const files = await loadsOf(view, { root: dir, logical, folders, outer: [], candidates: [], app: false }, contexts, ruleDirs);
 			if (!files.size && !top && !config && at !== keep) continue;
+			// Sessions below a layer that lists its context load nothing beside the list, whichever file pi picks for a session in the folder itself.
+			const only = config?.declared.includes("context") && contexts.length ? contexts : undefined, mine = only?.filter((path) => !nested(repo, path));
 			const loads: Load[] = [];
 			for (const [slot, file] of files) {
 				if (loaded.has(file.key)) continue;
 				loaded.add(file.key);
 				const doc = await this.doc(file, repo, view);
 				if (slot.startsWith("rule ")) doc.rule = true;
-				loads.push({ doc, kind: kindOf(doc.text) });
+				loads.push({ doc, kind: kindOf(doc.text), ...(only && !slot.startsWith("rule ") && !only.includes(file.path) ? { here: true } : {}) });
 			}
-			// Sessions below a layer that lists its context load nothing beside the list, whichever file pi picks for a session in the folder itself.
-			const only = config?.declared.includes("context") && contexts.length ? contexts : undefined, mine = only?.filter((path) => !nested(repo, path));
 			const first = [...files].find(([slot, { key, path }]) => !slot.startsWith("rule ") && (!mine || mine.includes(path)) && this.docs.get(key)!.repo === repo && !nested(repo, key))?.[0];
 			// A context file this session does not load is still the one to go on with: a second name beside it would hide it, or be hidden.
 			const there = (path: string) => (repo?.trees && !session ? repo.files.has(slashes(relative(repo.root, path))) : realDisk.kind(path) === "file");

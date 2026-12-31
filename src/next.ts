@@ -45,8 +45,8 @@ export interface NextBranch {
 	/** Where the branch is checked out. */
 	checkedOut(): Promise<string | undefined>;
 	move(commit: string, expected: string): Promise<void>;
-	/** The values of this trailer in each commit of the branch, local and remote, that has it. */
-	trailers(key: string, ref: string): Promise<string[][]>;
+	/** Every value of this trailer in the commits of the branch, local and remote. */
+	trailers(key: string, ref: string): Promise<string[]>;
 	/** A file at a commit; empty where there is none. */
 	text(commit: string, path: string): Promise<string>;
 	/** Whether merging `commit` into the base gives the base's own tree, at its tip or at a commit since they parted. */
@@ -186,8 +186,7 @@ export function nextBranch(root: string, signal: AbortSignal): NextBranch {
 		async trailers(key, ref) {
 			const { local, fetched } = await tips(ref), from = [local, fetched].filter(Boolean);
 			if (!from.length) return [];
-			const out = await here(["log", "-z", `--grep=^${key}: `, `--format=%(trailers:key=${key},valueonly,unfold)`, ...from]);
-			return out.split("\0").map((values) => values.split("\n").filter(Boolean));
+			return (await here(["log", `--grep=^${key}: `, `--format=%(trailers:key=${key},valueonly,unfold)`, ...from])).split("\n").filter(Boolean);
 		},
 		text,
 		close: async () => {

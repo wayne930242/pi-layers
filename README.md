@@ -118,6 +118,7 @@ New wording stays in the repository of its level: where the level's only file or
 
 When a statement moves to another repository, the old copies stay until the new wording has landed.
 The commit lists them as `Removes:` trailers, and `look` shows them until they are gone.
+An edit that only removes is refused while an entry you keep in another repository is not in its base yet.
 If you reword the new statement by hand before or after it lands, `look` no longer connects the old copies with it; search for their words and remove them.
 
 ### Your own instructions

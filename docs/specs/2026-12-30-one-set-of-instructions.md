@@ -159,9 +159,13 @@ A finding sends the edit back. The writer cannot wave it through. After the thir
 
 **Several repositories.** One commit each. The new wording lands first and the old copies go after it has landed, so nothing is missing in between. The first commit lists what is owed as trailers, `Removes: <repository> <file> <entry id> <file>#<hash>...`: the copy, and each statement it waits for. `look` reads them in the history of `agents/next`, local and remote, since a squash merge drops them from the base. What the files say now decides, however it got there:
 
-- all of the wording stands in the base: the removal is due, until the copy is gone;
+- all of the wording stands in the base: `look` offers the removal, until the copy is gone;
 - a part of it stands on `agents/next` only: the removal waits;
 - a part of it stands on neither, because it was taken back or worded anew by hand: nothing is owed, and the copy is an entry like any other.
+
+The hash covers a statement with the header of its file and the headings it stands under, since they say what it is about. Of several edits that moved a copy, one whose wording still waits is enough to wait. A copy whose wording is itself owed, as after a move up and back down, is not offered.
+
+The trailers only remind and hold back; they never free a removal. An edit that removes a copy and sends no new wording is checked by itself: every entry of the same `look` that stays in another repository has to stand in its base.
 
 An edit that words waiting wording anew hands its removals on to the new wording. A wrong guess leaves a copy too many, never one too few. The ids are made from the path in the repository, so every checkout finds the entry.
 

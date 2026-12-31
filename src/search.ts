@@ -12,6 +12,8 @@ import { NEXT } from "./next.ts";
 export const LIMIT = 8 * 1024;
 export const OWED = "Removes";
 const ENTRY_ID = /^[0-9a-f]{8}(?:-\d+)?$/, WORDING = /^.+#[0-9a-f]{8}$/;
+/** A path as the tool writes it; Git stops at one that leads out of the repository. */
+const clean = (path: string) => !path.includes("\0") && path.split("/").every((part) => part && part !== "." && part !== "..");
 /** The two parts of `<file>#<hash>`. */
 export const parted = (one: string) => ({ path: one.slice(0, -9), hash: one.slice(-8) });
 export const slashes = (repo: Repo, doc: Doc) => relative(repo.root, doc.key).split(sep).join("/");
@@ -83,10 +85,10 @@ async function owedOf(desk: Desk, repos: Repo[], user: Level): Promise<Owed[]> {
 		const { next, tip } = holder, texts = new Map<string, Promise<string>>(), settled = new Map<string, Promise<boolean | undefined>>();
 		const base = (path: string) => texts.get(path) ?? texts.set(path, next.text(tip.base, path)).get(path)!;
 		const landed = (key: string, wording: string[]) => settled.get(key) ?? settled.set(key, hasLanded(desk, holder, wording, base)).get(key)!;
-		for (const value of (await next.trailers(OWED, holder.ref)).flat()) {
+		for (const value of await next.trailers(OWED, holder.ref)) {
 			const [place, path, id, ...wording] = value.split(" ").map(decoded);
 			// Others may use a trailer of this name for something else.
-			if (!place || !path || !id || !ENTRY_ID.test(id) || !wording.length || !wording.every((one) => WORDING.test(one))) continue;
+			if (!place || !path || !id || !ENTRY_ID.test(id) || !wording.length || !clean(path) || !wording.every((one) => WORDING.test(one) && clean(parted(one).path))) continue;
 			let doc: Doc | undefined;
 			if (place === USER) doc = user.loads.find(({ doc }) => basename(doc.key) === path && named(doc, path, id))?.doc;
 			else {
@@ -95,12 +97,21 @@ async function owedOf(desk: Desk, repos: Repo[], user: Level): Promise<Owed[]> {
 				doc = await desk.at(await desk.repo(logical), path);
 			}
 			const entry = named(doc, path, id);
-			if (!entry || out.get(entry.id)?.landed) continue;
+			// Of several edits that moved it, one whose wording still has to land is enough to wait.
+			if (!entry || out.get(entry.id)?.landed === false) continue;
 			const state = await landed(wording.join(" "), wording);
 			if (state !== undefined) out.set(entry.id, { ...entry, doc: doc!, holder, wording, landed: state });
 		}
 	}
-	return [...out.values()];
+	// Wording that is itself owed, such as a statement that went up and came back down, is no reason to take its copies away.
+	const all = [...out.values()], owed = new Set(all.map(({ doc, said }) => `${doc.repo?.root}\0${doc.repo ? slashes(doc.repo, doc) : ""}#${said}`));
+	return all.filter(({ landed, holder, wording }) => !landed || !wording.some((one) => owed.has(`${holder.root}\0${one}`)));
+}
+
+/** Whether an entry, with the header and the headings it stands under, is in its repository's base. */
+export async function inBase({ doc, open, said }: Match): Promise<boolean> {
+	const repo = doc.repo!;
+	return open !== "added" && statementsOf(await repo.next.text(repo.tip!.base, slashes(repo, doc))).has(said);
 }
 
 /** Edits of `agents/next` in files the base changed as well, against the base's text. */

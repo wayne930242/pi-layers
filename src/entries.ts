@@ -17,6 +17,8 @@ export interface Entry {
 	file: string;
 	line: number;
 	text: string;
+	/** A short hash of the text with the header of its file and the headings it stands under, which say what it is about. */
+	said: string;
 }
 
 const HEADER = /^\uFEFF?---\n[\s\S]*?\n---(?=\n|$)/;
@@ -104,11 +106,20 @@ function idsOf(file: string, blocks: readonly Block[]): (string | undefined)[] {
 export function entriesOf(file: string, text: string): Entry[] {
 	const { blocks } = blocksOf(text);
 	const ids = idsOf(file, blocks);
-	return blocks.flatMap((block, i) => (ids[i] ? [{ id: ids[i], file, line: block.line, text: block.text }] : []));
+	const over: Block[] = [];
+	return blocks.flatMap((block, i) => {
+		if (block.kind === "heading") {
+			while (over.length && over.at(-1)!.kind === "heading" && depth(over.at(-1)!) >= depth(block)) over.pop();
+			over.push(block);
+		}
+		const said = hash([...over.map((one) => (one.kind === "header" ? one.text : title(one))), block.text].join("\0"));
+		if (block.kind === "header") over.push(block);
+		return ids[i] ? [{ id: ids[i], file, line: block.line, text: block.text, said }] : [];
+	});
 }
 
-/** What a file says: each entry's text by a short hash of it. The header is no statement; it stays when what is below it goes. */
-export const statementsOf = (text: string) => new Map(blocksOf(text).blocks.filter((block) => isEntry(block) && block.kind !== "header").map(({ text }) => [hash(text), text]));
+/** What a file says: each entry's text by its hash. The header is no statement; it stays when what is below it goes. */
+export const statementsOf = (text: string) => new Map(entriesOf("", text).filter(({ text }) => !HEADER.test(text)).map(({ said, text }) => [said, text]));
 
 export interface Addition {
 	text: string;
