@@ -4,15 +4,17 @@ Notable changes are recorded here in [Keep a Changelog][format] style.
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-01
+
 ### Added
 
 - A session in a linked worktree reads context files, layer context and rules from the base branch of each repository, except the files its own branch changed. `base` in `pi-layers.json` names the ref for a repository; the default is `origin/HEAD`. `/layers` shows the ref and commit used.
 - The resolved event carries `rules`: the path and full text of each effective rule file.
-
 - `layers_edit`, a tool that edits a project's or the user's instructions as a whole: `look` shows what every level says on a matter, `apply` takes the new wording with an answer for each entry. Checks in code and a fresh reader refuse repeats, contradictions, lost meaning, dead references and growth past a budget.
 - Edits are committed to `agents/next`, one branch per repository, without touching a working tree or pushing; the target `branch` writes the current checkout instead.
 - `sources` in `pi-layers.json` maps a generated user file to the files it is made from, and `budget` allows a level more always-loaded bytes.
 - `pi-layers:check-stream-rule` asks a TTSR extension to run the samples of a new stream rule.
+- `layers_edit` names a repository it may not read, and says that only the user can trust it, with `trusted` in `~/.pi/agent/pi-layers.json` and `/reload`.
 
 ### Changed
 
