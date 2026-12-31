@@ -2,10 +2,13 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { apply, type Edit, Refusal, type Samples } from "./apply.ts";
 import { noteSizes } from "./budget.ts";
 import { Desk, type Target } from "./desk.ts";
+import { checkoutOf } from "./checkout.ts";
+import { physical, realDisk } from "./disk.ts";
+import { governed } from "./guard.ts";
 import { askModel, describeFinding } from "./reader.ts";
 import { describeFound, type Query, search } from "./search.ts";
 
-// The tool `layers_edit`.
+// The tool `layers_edit`, and the block on plain edits of the files it governs.
 
 export const EDIT_TOOL = "layers_edit";
 /** Emitted with `{ path, text, reply }`; a TTSR extension answers with the failing samples, or a promise of them. */
@@ -61,9 +64,11 @@ function userTexts(ctx: Context): string[] {
 
 export interface EditToolOptions {
 	trustFile: () => string;
+	/** The context files this session has loaded, as its last prompt showed them. */
+	loaded: () => readonly string[];
 }
 
-export function registerEditTool(pi: ExtensionAPI, { trustFile }: EditToolOptions) {
+export function registerEditTool(pi: ExtensionAPI, { trustFile, loaded }: EditToolOptions) {
 	let looked: Query | undefined;
 	let refusals = 0;
 
@@ -125,5 +130,13 @@ export function registerEditTool(pi: ExtensionAPI, { trustFile }: EditToolOption
 	return {
 		/** The user spoke, so an edit that rested can go on. */
 		heard: () => { refusals = 0; },
+		/** Why a plain edit of this file is blocked, if it is. */
+		async refuse(path: string, ctx: ExtensionContext): Promise<string | undefined> {
+			if (!pi.getActiveTools().includes(EDIT_TOOL)) return undefined;
+			const place = checkoutOf(physical(ctx.cwd), realDisk);
+			const app = place.kind !== "none" && ctx.isProjectTrusted() ? place.root : undefined;
+			if (!(await governed(path, { trustFile: trustFile(), app, loaded: loaded() }, ctx.signal ?? new AbortController().signal))) return undefined;
+			return `${path} holds standing instructions. Change it with ${EDIT_TOOL}: look, then apply; target "branch" writes to this checkout.`;
+		},
 	};
 }

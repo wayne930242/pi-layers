@@ -62,6 +62,7 @@ export function createLayersExtension(options: LayersOptions = {}) {
 		const told = new Set<string>();
 		const editing = registerEditTool(pi, {
 			trustFile: () => options.trustFile ?? defaultTrustFile(),
+			loaded: () => [...loaded ?? (snapshot ? nativeContextFiles(snapshot.resolution) : []), ...added ?? []].map((file) => file.path),
 		});
 
 		const tell = (notify: Notify | undefined, key: string, message: string, type: "info" | "warning") => {
@@ -197,6 +198,13 @@ export function createLayersExtension(options: LayersOptions = {}) {
 
 		pi.on("input", (event) => {
 			if (event.source !== "extension") editing.heard();
+		});
+
+		pi.on("tool_call", async (event, ctx) => {
+			if (event.toolName !== "edit" && event.toolName !== "write") return undefined;
+			const target = fileTarget(event);
+			const reason = target === undefined ? undefined : await editing.refuse(resolve(ctx.cwd, target), ctx);
+			return reason === undefined ? undefined : { block: true, reason };
 		});
 
 		pi.on("tool_result", (event, ctx) => {

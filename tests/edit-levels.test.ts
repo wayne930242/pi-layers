@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { edit, entries, ids, look, next, NEXT, project, publish, read, ref, refused, repository, save, workspace } from "./edit-fixture.ts";
@@ -106,4 +106,29 @@ test("a generated user file: new wording goes to the first source, a later one c
 	assert.equal(next(join(dir, "shared"), "base.md"), "- Another shared line.\n", "a source in a repository goes through its agents/next");
 	assert.equal(readFileSync(shared, "utf8"), "- Shared line on commits.\n- Another shared line.\n");
 	assert.equal(userText(), before);
+});
+
+test("plain edits of governed files are blocked and name the tool", async (t) => {
+	const { h, main, wt, dir, agent, configure } = project(t, { ".pi/layer.json": '{"context":["AGENTS.md","docs/house.md"],"rules":["house"]}', "docs/house.md": "House.\n", "sub/AGENTS.md": "Sub.\n", "docs/free.md": "Free.\n" });
+	const source = join(dir, "source.md");
+	put(source, "x\n");
+	symlinkSync("AGENTS.md", join(wt, "LINK.md"));
+	configure({ trusted: [dir], sources: { [join(agent, "AGENTS.md")]: [source] } });
+	const blocked = async (path: string, toolName = "edit") => /layers_edit/.test(((await h.fire("tool_call", { toolName, input: { path } })) as { reason?: string } | undefined)?.reason ?? "");
+	await h.start();
+	for (const path of ["AGENTS.md", "LINK.md", "docs/house.md", "house/new.md", ".agents/rules/new.md", "AGENTS.override.md", join(main, "AGENTS.md"), join(agent, "AGENTS.md"), source]) assert.ok(await blocked(path, "write"), path);
+	for (const path of ["docs/free.md", "CLAUDE.md", "src/x.ts", "sub/AGENTS.md"]) assert.ok(!(await blocked(path)), path);
+	assert.ok(!(await blocked("AGENTS.md", "read")));
+	await h.prompt([{ path: join(wt, "sub/AGENTS.md"), content: "Sub.\n" }]);
+	assert.ok(await blocked("sub/AGENTS.md"), "a nested file the session loaded");
+	h.active = ["edit"];
+	assert.ok(!(await blocked("AGENTS.md")), "only where the tool is active");
+	h.active = ["edit", "layers_edit"];
+	save(wt, { "AGENTS.md": "one\n" });
+	save(main, { "AGENTS.md": "two\n" });
+	assert.throws(() => git(wt, "merge", "main"));
+	assert.ok(!(await blocked("AGENTS.md")), "an unresolved merge is edited by hand");
+	git(main, "update-ref", "-d", "refs/remotes/origin/HEAD");
+	assert.ok(!(await blocked(join(main, "AGENTS.md"))), "no base");
+	assert.ok(await blocked(join(agent, "AGENTS.md")));
 });
