@@ -127,6 +127,7 @@ test("text of a repository nobody trusts is neither shown nor given to the reade
 	};
 	const report = await look(h, { words: ["squash"], level: root });
 	assert.match(report, /apps\/a: not trusted, not searched/);
+	assert.equal(report.match(/Only the user decides whom to trust/g)?.length, 1);
 	assert.doesNotMatch(report, /Merge by squash/);
 	await edit(h, { words: ["squash"], level: root }, { text: notes });
 	assert.match(prompt, /release notes/);
@@ -510,7 +511,7 @@ test("a level in a repository nobody trusts is neither read nor written", async 
 	repository(foreign, { "AGENTS.md": "- Foreign text on squash.\n" });
 	configure({ trusted: [own] });
 	const h = session(own);
-	for (const target of ["next", "branch"]) await assert.rejects(look(h, { words: ["squash"], level: foreign, target }), /no level[^]*foreign: not trusted, not searched$/);
+	for (const target of ["next", "branch"]) await assert.rejects(look(h, { words: ["squash"], level: foreign, target }), /no level[^]*foreign: not trusted, not searched\. Only the user decides[^]*"trusted" in .*pi-layers\.json, then \/reload$/);
 });
 
 test("a trusted plain folder inside a repository nobody trusts is still a level", async (t) => {

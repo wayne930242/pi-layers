@@ -371,6 +371,11 @@ export class Desk {
 		return { name: USER, logical: dir, dir, loads, context: loads[0]!.doc, skillBytes: [...new Set(skills.flatMap((path) => skillFiles(path)).map(physical))].reduce((sum, path) => sum + skillCost(realDisk.read(path) ?? ""), 0) };
 	}
 
+	/** What the user does about a repository left out because nobody trusts it; an agent may not do it for him. */
+	get trusting(): string | undefined {
+		return this.skipped.some((line) => line.endsWith("not trusted, not searched")) ? `Only the user decides whom to trust: he adds the repository's path to "trusted" in ${tilde(this.trust.file)}, then /reload` : undefined;
+	}
+
 	/** The repositories below a level: submodules, and for the user level what `base` and `trusted` name. */
 	async below(level: Level): Promise<Repo[]> {
 		const found = new Map<string, Repo>();

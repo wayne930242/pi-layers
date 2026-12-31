@@ -138,7 +138,7 @@ export async function search(desk: Desk, { words, level, statement = "" }: Query
 			levels = await desk.chain(dir, dir);
 			chosen = pick();
 		}
-		if (!chosen) throw new Error(`no level "${level}"; name a folder, or one of: ${levels.map((one) => one.name).join(", ")}${desk.skipped.length ? `. Left out: ${desk.skipped.join("; ")}` : ""}`);
+		if (!chosen) throw new Error(`no level "${level}"; name a folder, or one of: ${levels.map((one) => one.name).join(", ")}${desk.skipped.length ? `. Left out: ${desk.skipped.join("; ")}${desk.trusting ? `. ${desk.trusting}` : ""}` : ""}`);
 	}
 	const docs = new Set(levels.flatMap((one) => one.loads.map(({ doc }) => doc)));
 	const repos = chosen ? await desk.below(chosen) : [];
@@ -170,7 +170,7 @@ export function describeFound(desk: Desk, query: Query, { levels, chosen, repos,
 		"",
 		"Levels, always-loaded bytes / budget:",
 		...levels.map((level) => `  ${level.name}: ${sizeOf(level)} / ${budgetOf(desk, level)}${level === chosen ? " (chosen)" : ""}`),
-		...(desk.skipped.length ? ["", "Not searched on a base:", ...new Set(desk.skipped.map((line) => `  ${line}`))] : []),
+		...(desk.skipped.length ? ["", "Not searched on a base:", ...new Set(desk.skipped.map((line) => `  ${line}`)), ...(desk.trusting ? [`  ${desk.trusting}`] : [])] : []),
 	];
 	const notes = { added: "open edit, not in the text: keep adds it", removed: `${NEXT} removed it, the base still has it` };
 	const landed = owed.filter((one) => one.landed), waiting = owed.length - landed.length;
