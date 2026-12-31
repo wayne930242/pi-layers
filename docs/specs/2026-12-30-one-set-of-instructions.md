@@ -97,7 +97,7 @@ pi-layers blocks `edit` and `write` on the files the tool governs and names the 
 - **`next`**, the default: a commit on `agents/next`, a branch from the base, one per repository. This is for a statement that holds from now on.
 - **`branch`**: the working tree of the current checkout, left uncommitted. This is for a change that belongs to the branch's own work, such as documenting a command the branch adds.
 
-For `branch`, `look`, the checks and the reader use the version this session reads. The file is written as that version plus the edit, so a file the branch had not changed starts from the base's text and loses none of its newer statements. The checkout is the one the level lies in, else the session's.
+For `branch`, `look`, the checks and the reader use the version this session reads. The file is written as that version plus the edit, so a file the branch had not changed starts from the base's text and loses none of its newer statements. The checkout is the one the level lies in, else the session's; `look` and the report name it. Files in its submodules are not part of it: they are changed through `next`.
 
 Both take the same checks. Without a base, `next` refuses and says which `base` entry to add.
 
@@ -112,7 +112,7 @@ Input: the statement, the target, a few search words in every language the files
 
 An entry is one list item with its children, one paragraph, or any other block such as a table or a code block. Its id is made from the file, a hash of its text and its number among equal ones.
 
-When the chosen level lies above the checkout, `look` also searches the repositories below that level and returns their matching entries: the submodules of an umbrella, and for the user level the repositories named in `base` and `trusted`. One that is not trusted is named and never read. Without this, a statement moved up could repeat or contradict one in a project nobody looked at.
+When the chosen level lies above the checkout, `look` also searches the repositories below that level and returns their matching entries: the submodules of an umbrella, and for the user level the repositories named in `base` and `trusted`. One that is not trusted is named and never read, also when the level itself lies in it. Without this, a statement moved up could repeat or contradict one in a project nobody looked at.
 
 `look` returns at most 8 KB. Beyond that it gives counts per file and asks for narrower words. For the target `next` it reads `agents/next` where that is open, local and remote, else the base.
 
@@ -157,7 +157,7 @@ A finding sends the edit back. The writer cannot wave it through. After the thir
 - The tool does not push. The agent delivers the branch the way the project delivers any change, so the project's own hooks, checks and reviews apply.
 - The commit message gives the reason and the date in neutral words, never a quote from the conversation or a path of this computer: others can read the repository.
 
-**Several repositories.** One commit each. The new wording lands first and the old copies go after it has landed, so nothing is missing in between. The first commit lists what is owed as trailers, `Removes: <repository> <file> <entry id>`. `look` reads them in the history of `agents/next`, local and remote, since a squash merge drops them from the base, and shows each one whose commit, or a later one of the branch, has landed until the entry is gone.
+**Several repositories.** One commit each. The new wording lands first and the old copies go after it has landed, so nothing is missing in between. The first commit lists what is owed as trailers, `Removes: <repository> <file> <entry id>`. `look` reads them in the history of `agents/next`, local and remote, since a squash merge drops them from the base, and shows each one whose commit, or a later one of the branch, has landed until the entry is gone. Wording that a later commit took back without other text owes nothing. The id in the line is made from the path in the repository, so every checkout finds the entry.
 
 ### User level
 

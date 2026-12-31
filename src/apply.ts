@@ -188,7 +188,7 @@ export async function apply(desk: Desk, query: Query, edit: Edit, means: Means):
 		if (doc.write) continue;
 		if (target === "branch" && doc.why) throw new Refusal(`${doc.file} cannot be changed: ${doc.why}`);
 		if (target === "branch") throw new Refusal(`${doc.file} is not in this checkout; target "branch" changes only its files. Keep that entry, or use target "next"`);
-		throw new Refusal(`${doc.file} cannot be changed: ${doc.repo ? doc.repo.reason ?? doc.why : "it is in no repository"}`);
+		throw new Refusal(`${doc.file} cannot be changed: ${doc.repo?.reason ?? doc.why ?? "it is in no repository"}`);
 	}
 	const repos = [...new Set(now.flatMap(([doc]) => (doc.write === "commit" ? [doc.repo!] : [])))];
 	for (const repo of repos) await writable(repo);
@@ -279,7 +279,7 @@ export async function apply(desk: Desk, query: Query, edit: Edit, means: Means):
 	const report = [
 		`Written:${list(written)}`,
 		...(commits.length ? [`Nothing was pushed. Deliver ${NEXT} the way the project delivers any change, from a detached checkout or a branch of another name.`] : []),
-		...(target === "branch" ? ["Left uncommitted in this checkout."] : []),
+		...(target === "branch" ? [`Left uncommitted in ${tilde(desk.checkout ?? desk.options.cwd)}.`] : []),
 		...(owed.length ? [`Owed once this has landed (look will list them):${list(owed.map(({ id, file, line }) => `[${id}] ${file}:${line}`))}`] : []),
 		...(notes.length ? [`Not part of this edit, but seen:${list(notes)}`] : []),
 		...(place ? [`${chosen.name} now always loads ${sizeOf(chosen, after, news)} of ${budgetOf(desk, chosen)} bytes.`] : []),

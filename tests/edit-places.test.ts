@@ -156,3 +156,135 @@ test("two repositories of one folder name both show an entry they share", async 
 	await h.tool("layers_edit", { action: "apply", reason: "Drop the copies", answers: ids(seen, () => "remove") });
 	for (const root of web) assert.equal(next(root), "- Another line.\n");
 });
+
+test("a relative level is meant from the session's folder, for both targets", async (t) => {
+	const { dir, session } = workspace(t), root = join(dir, "umb"), source = join(dir, "source");
+	repository(root, { "AGENTS.md": "Umbrella.\n" });
+	repository(source, { "AGENTS.md": "Foo project.\n", "foo/x.py": "x\n" });
+	git(root, "submodule", "add", "-q", source, "foo");
+	publish(join(root, "foo"));
+	save(root);
+	publish(root);
+	await edit(session(root), { words: ["ruff"], level: "foo", target: "branch" }, { text: "- Foo uses ruff." });
+	assert.equal(read(join(root, "foo"), "status", "--porcelain", "-uall"), "M AGENTS.md");
+});
+
+test("an open edit of a file the base deleted and new text for it both stay, the header first", async (t) => {
+	const { h, main } = project(t, { ".agents/rules/db.md": "---\npaths: ['db/**']\n---\n\n- Write a down step.\n- Name the ticket.\n" }), ask = { words: ["down step"], level: "." };
+	await edit(h, ask, { form: "rule", file: "db", text: "- Write a down step and test it.", answer: () => "replace" });
+	git(main, "rm", "-q", ".agents/rules/db.md");
+	save(main);
+	publish(main);
+	await edit(h, ask, { form: "rule", file: "db", paths: ["db/**"], text: "- Name the ticket in each migration.", answer: () => "keep" });
+	assert.match(next(main, ".agents/rules/db.md"), /^---\npaths:[^]*---\n[^]*Name the ticket in each migration/);
+	assert.match(next(main, ".agents/rules/db.md"), /Write a down step and test it/);
+});
+
+/** A statement of both submodules moved up, not landed yet. */
+async function movedUp(t: Parameters<typeof umbrella>[0]) {
+	const space = umbrella(t), ask = { words: ["squash"], level: space.root };
+	await edit(space.h, ask, { text: "- Merge by squash, with one approval.", answer: () => "replace" });
+	const land = () => {
+		save(space.root, { "AGENTS.md": next(space.root) }, "squash");
+		publish(space.root);
+	};
+	return { ...space, ask, land, own: (entry: string) => entry.startsWith("umbrella/AGENTS"), seen: () => look(space.h, { words: ["zzz"], level: space.root }) };
+}
+
+test("wording taken back before it landed frees no removal", async (t) => {
+	const { h, root, ask, own, seen, land } = await movedUp(t);
+	assert.match(await seen(), /2 removals wait/);
+	await edit(h, ask, { answer: (entry) => (own(entry) ? "remove" : "keep") });
+	assert.doesNotMatch(await seen(), /owed|wait/);
+	await edit(h, { words: ["release notes"], level: root }, { text: notes });
+	land();
+	assert.doesNotMatch(await seen(), /owed|wait/);
+});
+
+test("wording reworded before it landed still frees the removals", async (t) => {
+	const { h, ask, own, seen, land } = await movedUp(t);
+	await edit(h, ask, { text: "- Squash each branch after one approval of a colleague.", answer: (entry) => (own(entry) ? "replace" : "keep") });
+	assert.match(await seen(), /2 removals wait/);
+	land();
+	assert.match(await seen(), /still owed[^]*apps\/a[^]*apps\/b/);
+});
+
+test("wording reworded and then taken back frees no removal either", async (t) => {
+	const { h, ask, own, seen } = await movedUp(t);
+	await edit(h, ask, { text: "- Squash each branch after one approval of a colleague.", answer: (entry) => (own(entry) ? "replace" : "keep") });
+	await edit(h, ask, { answer: (entry) => (own(entry) ? "remove" : "keep") });
+	assert.doesNotMatch(await seen(), /owed|wait/);
+});
+
+test("removals owed are found by a session that names the repositories otherwise", async (t) => {
+	const { dir, agent, configure, session } = workspace(t), web = ["x", "y"].map((name) => join(dir, name, "web")), dots = join(dir, "dots");
+	for (const root of web) {
+		put(join(root, "k"), "");
+		repository(root, { "AGENTS.md": "- Merge by squash, with one approval.\n- Another line.\n" });
+	}
+	repository(dots, { "base.md": "User text.\n" });
+	configure({ trusted: [...web, dots], sources: { [join(agent, "AGENTS.md")]: [join(dots, "base.md")] } });
+	await edit(session(web[0]!), { words: ["squash"], level: "user" }, { text: "- Merge by squash, with one approval.", answer: () => "replace" });
+	save(dots, { "base.md": next(dots, "base.md") }, "squash");
+	publish(dots);
+	for (const root of web) assert.equal(entries(await look(session(root), { words: ["zzz"], level: "user" })).length, 2);
+});
+
+test("a level in a repository nobody trusts is neither read nor written", async (t) => {
+	const { dir, configure, session } = workspace(t), own = join(dir, "own"), foreign = join(dir, "foreign");
+	repository(own, { "AGENTS.md": "Own.\n" });
+	repository(foreign, { "AGENTS.md": "- Foreign text on squash.\n" });
+	configure({ trusted: [own] });
+	const h = session(own);
+	for (const target of ["next", "branch"]) await assert.rejects(look(h, { words: ["squash"], level: foreign, target }), /no level[^]*foreign: not trusted, not searched$/);
+});
+
+const skill = { form: "skill", file: "x", text: "---\nname: x\ndescription: Does x.\n---\nDo x." };
+
+test("target branch writes neither into a submodule nor through a link out of the checkout", async (t) => {
+	const { root, a, b, session } = umbrella(t, { "AGENTS.md": "Umbrella intro line.\n", ".pi/layer.json": '{"skills":["apps/a/skills"],"context":["AGENTS.md","apps/a/docs/house.md"]}' }), h = session(root);
+	await refused([root, a, b], () => edit(h, { words: ["ticket"], level: ".", target: "branch" }, { text: "Name branches by ticket.", answer: (entry) => (entry.includes("house") ? "replace" : "keep") }), /is not in this checkout/);
+	await edit(h, { words: ["zzz"], level: ".", target: "branch" }, skill);
+	assert.equal(read(a, "status", "--porcelain"), "");
+	assert.equal(read(root, "status", "--porcelain", "-uall"), "?? .agents/skills/x/SKILL.md");
+	const other = project(t), shared = join(other.dir, "shared");
+	repository(shared, { "rules/one.md": "One.\n" });
+	mkdirSync(join(other.main, ".agents"));
+	symlinkSync("../../shared/rules", join(other.main, ".agents/rules"));
+	save(other.main);
+	publish(other.main);
+	git(other.wt, "merge", "-q", "main");
+	await refused([other.main, other.wt, shared], () => edit(other.h, { words: ["zzz"], level: ".", target: "branch" }, { ...rule, file: "db" }), /is not in this checkout/);
+});
+
+test("new wording of an umbrella stays in it, whichever submodule files its layer lists first", async (t) => {
+	const { h, root, a } = umbrella(t, { "AGENTS.md": "Umbrella intro line.\n", ".pi/layer.json": '{"skills":["apps/a/skills"],"context":["apps/a/docs/house.md"]}' });
+	await edit(h, ask(root), { text: notes });
+	assert.match(next(root), /release notes/);
+	await edit(h, { words: ["zzz"], level: root }, skill);
+	assert.match(next(root, ".agents/skills/x/SKILL.md"), /Does x/);
+	assert.equal(ref(a, NEXT), "");
+});
+
+test("a listed file in a submodule without a base is refused with the entry to add", async (t) => {
+	const { h, root, a } = umbrella(t, { "AGENTS.md": "Umbrella intro line.\n", ".pi/layer.json": '{"context":["AGENTS.md","apps/a/docs/house.md"]}' });
+	git(a, "update-ref", "-d", "refs/remotes/origin/HEAD");
+	await refused([root, a], () => edit(h, { words: ["ticket"], level: root }, { answer: (entry) => (entry.includes("house") ? "remove" : "keep") }), /cannot be changed: .*name its base in/);
+});
+
+test("names behind a tracked link are followed, and do not hide an ignored one", async (t) => {
+	const { h, main } = project(t, { ".gitignore": "dist/\n", "real/x.md": "x\n" });
+	symlinkSync("real", join(main, "linked"));
+	save(main);
+	publish(main);
+	await edit(h, { words: ["zzz"], level: "." }, { text: "- Read `linked/x.md` and never add `linked/dist/` or `dist/`." });
+	await refused([main], () => edit(h, { words: ["zzz"], level: "." }, { text: "- Read `linked/none.md`, not `dist/`." }), /names linked\/none\.md, which[^]*version it lands on$/);
+});
+
+test("target branch from inside a submodule writes the umbrella when that is the level, and says so", async (t) => {
+	const { root, a, session } = umbrella(t), h = session(a), ask = { words: ["zzz"], level: root, target: "branch" };
+	assert.match(await look(h, ask), /umbrella reads; the edit is written there/);
+	assert.match(await edit(h, ask, { text: notes }), /Left uncommitted in .*umbrella\./);
+	assert.equal(read(a, "status", "--porcelain"), "");
+	assert.match(read(root, "status", "--porcelain"), /AGENTS\.md/);
+});

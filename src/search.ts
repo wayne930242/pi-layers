@@ -46,19 +46,39 @@ const between = (from: string, to: string) => encodeURI(relative(from, to).split
 /** `Removes: <repository> <file> <entry id>`; the repository as seen from the one that holds the commit, and of a user file only its name, so that no local path is published. */
 export function owedTrailer(holder: Repo, match: Match, user: Level): string {
 	const { doc, id } = match, { repo, key } = doc;
-	const own = !repo || user.loads.some((load) => load.doc === doc);
-	return `${OWED}: ${own ? USER : between(holder.logical, repo.logical)} ${encodeURI(own ? basename(key) : relative(repo.root, key).split(sep).join("/"))} ${id}`;
+	const own = !repo || user.loads.some((load) => load.doc === doc), path = own ? basename(key) : relative(repo.root, key).split(sep).join("/");
+	const published = entriesOf(path, doc.text)[entriesOf(doc.file, doc.text).findIndex((entry) => entry.id === id)]!.id;
+	return `${OWED}: ${own ? USER : between(holder.logical, repo.logical)} ${encodeURI(path)} ${published}`;
 }
 
-/** A later commit of the branch holds this one's wording, or replaced it in an edit of its own. */
-async function hasLanded({ next, ref, tip }: Repo, commit: string): Promise<boolean> {
+/** The entry a trailer names. Its id there is made from the path in the repository alone, since the name of a repository differs between checkouts and sessions. */
+const named = (doc: Doc | undefined, path: string, id: string) => {
+	const at = doc ? entriesOf(path, doc.text).findIndex((entry) => entry.id === id) : -1;
+	return at < 0 ? undefined : entriesOf(doc!.file, doc!.text)[at];
+};
+
+/** Whether a commit's wording has landed, itself or in a later commit of the branch that holds it or replaced it; undefined when a later one took it back. */
+async function hasLanded({ next, ref, tip }: Repo, commit: string): Promise<boolean | undefined> {
 	if (await next.landed(commit, tip!.base)) return true;
-	for (const later of await next.after(commit, ref)) if (await next.landed(later, tip!.base)) return true;
+	const added = async (at: string) => (await next.changed(at)).flatMap(({ before, after }) => {
+		const old = new Set(entriesOf("", before).map(({ text }) => text));
+		return entriesOf("", after).filter(({ text }) => !old.has(text)).map(({ text }) => text);
+	});
+	const later = await next.after(commit, ref);
+	let wording = await added(commit);
+	for (const at of later) {
+		const files = await next.changed(at), holds = (text: string) => entriesOf("", text).some((entry) => wording.includes(entry.text));
+		if (!files.some(({ before }) => holds(before)) || files.some(({ after }) => holds(after))) continue;
+		// It went. What came in its place, if anything, speaks for it from here on.
+		wording = await added(at);
+		if (!wording.length) return undefined;
+	}
+	for (const at of later) if (await next.landed(at, tip!.base)) return true;
 	return false;
 }
 
 async function owedOf(desk: Desk, repos: Repo[], user: Level): Promise<Owed[]> {
-	const out = new Map<string, Owed>(), settled = new Map<string, Promise<boolean>>();
+	const out = new Map<string, Owed>(), settled = new Map<string, Promise<boolean | undefined>>();
 	const landed = (holder: Repo, commit: string) => settled.get(commit) ?? settled.set(commit, hasLanded(holder, commit)).get(commit)!;
 	for (const holder of repos) {
 		if (!holder.tip) continue;
@@ -66,16 +86,18 @@ async function owedOf(desk: Desk, repos: Repo[], user: Level): Promise<Owed[]> {
 			for (const value of values) {
 				const [place, path, id] = value.split(" ").map(decoded);
 				// Others may use a trailer of this name for something else.
-				if (!place || !path || !id || !ENTRY_ID.test(id) || out.has(id)) continue;
+				if (!place || !path || !id || !ENTRY_ID.test(id)) continue;
 				let doc: Doc | undefined;
-				if (place === USER) doc = user.loads.find(({ doc }) => basename(doc.key) === path && entriesOf(doc.file, doc.text).some((entry) => entry.id === id))?.doc;
+				if (place === USER) doc = user.loads.find(({ doc }) => basename(doc.key) === path && named(doc, path, id))?.doc;
 				else {
 					const logical = resolve(holder.logical, place);
 					if (!desk.repos.has(logical) && !existsSync(join(logical, ".git"))) continue;
 					doc = await desk.at(await desk.repo(logical), path);
 				}
-				const entry = doc && entriesOf(doc.file, doc.text).find((entry) => entry.id === id);
-				if (entry) out.set(id, { ...entry, doc: doc!, commit, landed: await landed(holder, commit) });
+				const entry = named(doc, path, id);
+				if (!entry || out.has(entry.id)) continue;
+				const state = await landed(holder, commit);
+				if (state !== undefined) out.set(entry.id, { ...entry, doc: doc!, commit, landed: state });
 			}
 		}
 	}
@@ -85,11 +107,12 @@ async function owedOf(desk: Desk, repos: Repo[], user: Level): Promise<Owed[]> {
 /** Edits of `agents/next` in files the base changed as well, against the base's text. */
 async function openEdits(desk: Desk, repo: Repo): Promise<Match[]> {
 	const out: Match[] = [];
-	for (const { path, fork, branch, base } of repo.tip?.conflicts ?? []) {
-		const doc = await desk.at(repo, path) ?? await desk.heir(repo, path) ?? desk.fresh(join(repo.root, path), repo), stands = entriesOf(doc.file, doc.text);
-		const [was, mine, now] = [fork, branch, base].map((text) => entriesOf(doc.file, text)) as [Entry[], Entry[], Entry[]];
+	for (const { path, fork, branch } of repo.tip?.conflicts ?? []) {
+		const doc = await desk.at(repo, path) ?? await desk.heir(repo, path) ?? await desk.place(join(repo.root, path), repo);
+		// The base may have the file under another name now, so what stands is what that one says.
+		const [was, mine, now] = [fork, branch, doc.text].map((text) => entriesOf(doc.file, text)) as [Entry[], Entry[], Entry[]];
 		const has = (list: Entry[], id: string) => list.some((entry) => entry.id === id);
-		out.push(...mine.filter(({ id }) => !has(was, id) && !has(now, id) && !has(stands, id)).map((entry) => ({ ...entry, doc, open: "added" as const })));
+		out.push(...mine.filter(({ id }) => !has(was, id) && !has(now, id)).map((entry) => ({ ...entry, doc, open: "added" as const })));
 		out.push(...now.filter(({ id }) => has(was, id) && !has(mine, id)).map((entry) => ({ ...entry, doc, open: "removed" as const })));
 	}
 	return out;
@@ -105,7 +128,7 @@ export async function search(desk: Desk, { words, level, statement = "" }: Query
 			levels = await desk.chain(dir, dir);
 			chosen = pick();
 		}
-		if (!chosen) throw new Error(`no level "${level}"; name a folder, or one of: ${levels.map((one) => one.name).join(", ")}`);
+		if (!chosen) throw new Error(`no level "${level}"; name a folder, or one of: ${levels.map((one) => one.name).join(", ")}${desk.skipped.length ? `. Left out: ${desk.skipped.join("; ")}` : ""}`);
 	}
 	const docs = new Set(levels.flatMap((one) => one.loads.map(({ doc }) => doc)));
 	const repos = chosen ? await desk.below(chosen) : [];
@@ -128,7 +151,7 @@ export function describeFound(desk: Desk, query: Query, { levels, chosen, repos,
 	const read = new Set([...levels.flatMap((level) => level.repo ?? []), ...repos]);
 	const head = [
 		`Target ${query.target}. Read:`,
-		...(query.target === "branch" ? ["  the version this session reads"] : [...read].map((repo) => {
+		...(query.target === "branch" ? [`  the version a session in ${tilde(desk.checkout ?? desk.options.cwd)} reads; the edit is written there`] : [...read].map((repo) => {
 			if (!repo.tip) return `  disk: ${repo.reason}`;
 			const { on, state, conflicts, diverged } = repo.tip;
 			return `  ${tilde(repo.logical)} at ${on.slice(0, 7)} (${state === "open" ? `${NEXT}, not landed` : repo.ref})${conflicts.length ? `; ${conflicts.length} files did not merge with ${repo.ref}, settle their open edits in one apply` : ""}${diverged ? `; local and remote ${NEXT} have diverged, bring them together first` : ""}`;

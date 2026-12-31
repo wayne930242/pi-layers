@@ -4,7 +4,7 @@ import { apply, type Edit, Refusal, type Samples } from "./apply.ts";
 import { noteSizes } from "./budget.ts";
 import { Desk, type Target, USER } from "./desk.ts";
 import { checkoutOf, logicalOf } from "./checkout.ts";
-import { expandHome, physical, realDisk, under } from "./disk.ts";
+import { expandHome, physical, realDisk } from "./disk.ts";
 import { governed } from "./guard.ts";
 import { askModel, describeFinding } from "./reader.ts";
 import { describeFound, type Query, search } from "./search.ts";
@@ -67,9 +67,10 @@ function userTexts(ctx: Context): string[] {
 function placeOf(ctx: Context, target: Target, level: string | undefined): { cwd: string; appTrusted: boolean } {
 	const here = { cwd: ctx.cwd, appTrusted: ctx.isProjectTrusted() };
 	if (target !== "branch" || level === undefined || level === USER) return here;
-	const at = physical(resolve(ctx.cwd, expandHome(level))), own = checkoutOf(physical(ctx.cwd), realDisk), there = checkoutOf(at, realDisk);
-	if (there.kind === "none" || (own.kind !== "none" && (under(own.root, there.root) || logicalOf(own.root, realDisk) === there.root))) return here;
-	return { cwd: at, appTrusted: here.appTrusted && own.kind !== "none" && logicalOf(own.root, realDisk) === logicalOf(there.root, realDisk) };
+	const own = checkoutOf(physical(ctx.cwd), realDisk), there = checkoutOf(level, realDisk);
+	// The main checkout names the level of its own worktree too, as look prints it.
+	if (there.kind === "none" || (own.kind !== "none" && (own.root === there.root || logicalOf(own.root, realDisk) === there.root))) return here;
+	return { cwd: level, appTrusted: here.appTrusted && own.kind !== "none" && logicalOf(own.root, realDisk) === logicalOf(there.root, realDisk) };
 }
 
 export interface EditToolOptions {
@@ -92,7 +93,9 @@ export function registerEditTool(pi: ExtensionAPI, { trustFile, loaded }: EditTo
 		return Array.isArray(failed) ? failed.map(String) : ["the TTSR extension gave no list of failing samples"];
 	};
 
-	const run = async (input: Input, signal: AbortSignal, ctx: Context): Promise<string> => {
+	const run = async (given: Input, signal: AbortSignal, ctx: Context): Promise<string> => {
+		// A relative level is meant from the session's folder, whichever checkout the edit is then judged from.
+		const input = given.level === undefined || given.level === USER ? given : { ...given, level: physical(resolve(ctx.cwd, expandHome(given.level))) };
 		const refused = refusals.get(looked?.level ?? "") ?? 0;
 		if (input.action === "apply" && refused >= ROUNDS) throw new Error("the fresh reader refused this three times; the edit and its findings are with the user. Wait for an answer");
 		const target = input.target ?? (input.action === "apply" ? looked?.target : undefined) ?? "next";
@@ -150,7 +153,7 @@ export function registerEditTool(pi: ExtensionAPI, { trustFile, loaded }: EditTo
 			const place = checkoutOf(physical(ctx.cwd), realDisk);
 			const app = place.kind !== "none" && ctx.isProjectTrusted() ? place.root : undefined;
 			if (!(await governed(path, { trustFile: trustFile(), app, loaded: loaded() }, ctx.signal ?? new AbortController().signal))) return undefined;
-			return `${path} holds standing instructions. Change it with ${EDIT_TOOL}: look, then apply; target "branch" writes to the checkout its "level" lies in.`;
+			return `${path} holds standing instructions. Change it with ${EDIT_TOOL}: look, then apply; target "branch" writes to the checkout its "level" lies in, and look names it.`;
 		},
 	};
 }

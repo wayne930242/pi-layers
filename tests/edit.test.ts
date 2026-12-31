@@ -263,10 +263,10 @@ test("an edit that is open while the base renames the file goes to the file pi p
 	const { h, main } = project(t);
 	await edit(h, tabs, replace);
 	git(main, "rm", "-q", "AGENTS.md");
-	save(main, { "CLAUDE.md": "# Web project\n\nA new and longer introduction to the whole thing.\n\n- Something quite different stands here.\n- Deploy from main.\n" });
+	save(main, { "CLAUDE.md": "# Web project\n\nA new and longer introduction to the whole thing.\n\n- Something quite different stands here.\n- Use tabs for indentation.\n- Deploy from main.\n" });
 	publish(main);
-	assert.deepEqual(entries(await look(h, tabs)).map(({ file, text }) => [file, text.split("\n")[0]]), [["web/CLAUDE.md", "- Use two spaces for indentation."]]);
-	await edit(h, tabs, { answer: () => "keep" });
+	assert.deepEqual(entries(await look(h, { ...tabs, words: ["zzz"] })).map(({ file, text }) => [file, text.split("\n")[0]]), [["web/CLAUDE.md", "- Use two spaces for indentation."], ["web/CLAUDE.md", "- Use tabs for indentation."]]);
+	await edit(h, tabs, { answer: (entry) => (entry.includes("tabs") ? "remove" : "keep") });
 	assert.throws(() => next(main), "no AGENTS.md that would hide it");
 	assert.match(next(main, "CLAUDE.md"), /Deploy from main\.\n- Use two spaces for indentation\.\n$/);
 });

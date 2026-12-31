@@ -113,7 +113,7 @@ If both changed the same lines, `look` shows the open edits and one `apply` sett
 With the target `branch`, the edit is written to the current checkout and left uncommitted, for a statement that belongs to the branch's own work.
 To edit another checkout, such as a worktree you work in from outside, give a folder in it as the level.
 
-A file behind a link is edited where it stands, and a listed file in a submodule through that submodule's `agents/next`.
+A file behind a link is edited where it stands, and a listed file in a submodule through that submodule's `agents/next`; the target `branch` does not change it.
 
 When a statement moves to another repository, the old copies stay until the new wording has landed.
 The commit lists them as `Removes:` trailers, and `look` shows them until they are gone.

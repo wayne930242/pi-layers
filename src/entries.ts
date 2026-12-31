@@ -139,7 +139,9 @@ export function rewrite(file: string, input: string, drop: ReadonlySet<string>, 
 			const next = blocks.findIndex((block, i) => i > start && block.kind === "heading" && depth(block) <= depth(blocks[start]!));
 			place = (next < 0 ? blocks.length : next) - 1;
 		} else if (place < 0) place = blocks.length - 1;
-		after.set(place, [...(after.get(place) ?? []), ...list]);
+		// A header stands first in its file, whatever else is added to it.
+		const others = after.get(place) ?? [];
+		after.set(place, list[0]?.kind === "header" ? [...list, ...others] : [...others, ...list]);
 	}
 	// `from` is the place in the old file; new blocks have none.
 	const out: { block: Block; from?: number }[] = (after.get(-1) ?? []).map((block) => ({ block }));

@@ -130,6 +130,11 @@ function sessionView({ instructions }: Snapshot): View {
 	};
 }
 
+/** The link or submodule a path of this repository passes on its way. */
+export const passes = (repo: Repo | undefined, path: string, modes = /^1[26]0000$/): string | undefined => repo && ancestors(path).find((dir) => dir !== repo.root && under(dir, repo.root) && modes.test(repo.files.get(slashes(relative(repo.root, dir))) ?? ""));
+/** Whether a path stands in a submodule of this repository. */
+export const nested = (repo: Repo | undefined, path: string) => passes(repo, path, /^160000$/) !== undefined;
+
 export class Desk {
 	readonly trust: TrustList;
 	/** Repositories by the path they stand for. */
@@ -151,9 +156,14 @@ export class Desk {
 		return physical(dirname(this.options.trustFile));
 	}
 
-	private trusts(root: string, logical: string) {
+	/** The checkout the target `branch` writes to. */
+	get checkout(): string | undefined {
 		const app = checkoutOf(physical(this.options.cwd), realDisk);
-		return isTrusted(this.trust, root, logical) || (app.kind !== "none" && app.root === root && this.options.appTrusted);
+		return app.kind === "none" ? undefined : app.root;
+	}
+
+	private trusts(root: string, logical: string) {
+		return isTrusted(this.trust, root, logical) || (this.options.appTrusted && this.checkout === root);
 	}
 
 	repo(root: string): Promise<Repo> {
@@ -199,24 +209,31 @@ export class Desk {
 		return known === undefined || known === logical ? name : tilde(logical);
 	}
 
+	/** Whether the target `branch` writes this file: it stands in the checkout itself, not in a submodule or behind a link out of it. */
+	private mine(path: string): boolean {
+		const at = checkoutOf(physical(dirname(path)), realDisk);
+		return this.options.target === "branch" && at.kind !== "none" && at.root === this.checkout;
+	}
+
 	/** The one Doc of a real file, so that every place that loads it sees the same edit. */
 	private async doc(file: Loaded, repo: Repo | undefined, view: View): Promise<Doc> {
 		const known = this.docs.get(file.key);
 		if (known) return known;
 		const home = this.options.target === "next" && file.text !== undefined ? checkoutOf(dirname(file.key), realDisk) : undefined;
-		if (home && home.kind !== "none" && home.root !== repo?.root && this.trusts(home.root, logicalOf(home.root, realDisk))) {
+		let why: string | undefined;
+		if (home && home.kind !== "none" && home.root !== repo?.root) {
 			// A listed file can stand in a submodule or behind a link: its own repository takes the edit.
-			const there = await this.at(await this.repo(home.root), relative(home.root, file.key));
+			const other = await this.repo(home.root), there = other.trees && await this.at(other, relative(home.root, file.key));
 			if (there) {
 				this.docs.set(file.key, there);
 				return there;
 			}
+			why = other.reason ?? `the base of ${tilde(other.logical)} does not have it`;
 		}
 		const inside = repo && under(file.key, repo.root), committed = this.options.target === "next" && inside && repo.trees !== undefined && view === repo.trees.base;
 		const text = file.text ?? await repo!.trees!.text(file);
-		const app = checkoutOf(physical(this.options.cwd), realDisk);
-		const mine = this.options.target === "branch" && inside && app.kind !== "none" && app.root === repo.root;
-		const doc: Doc = { key: file.key, text, file: inside ? `${this.label(repo)}/${slashes(relative(repo.root, file.key))}` : tilde(file.key), ...(inside ? { repo } : {}), ...(committed && file.text === undefined ? { write: "commit" } : mine ? { write: "disk", disk: realDisk.read(file.key) } : {}) };
+		const mine = inside && this.mine(file.key);
+		const doc: Doc = { key: file.key, text, file: inside ? `${this.label(repo)}/${slashes(relative(repo.root, file.key))}` : tilde(file.key), ...(inside ? { repo } : {}), ...(committed && file.text === undefined ? { write: "commit" } : mine ? { write: "disk", disk: realDisk.read(file.key) } : why ? { why } : {}) };
 		this.docs.set(file.key, doc);
 		return doc;
 	}
@@ -230,6 +247,10 @@ export class Desk {
 			if (at === this.userDir || seen.has(logical)) continue;
 			seen.add(logical);
 			const repo = place.kind === "none" ? undefined : await this.repo(place.root);
+			if (repo?.reason?.endsWith("not trusted")) {
+				this.skipped.push(`${repo.reason}, not searched`);
+				continue;
+			}
 			let dir = at;
 			if (repo && place.kind !== "none") {
 				// The outer checkout of a repository this chain already has gives nothing.
@@ -262,12 +283,14 @@ export class Desk {
 				if (slot.startsWith("rule ")) doc.rule = true;
 				loads.push({ doc, kind: kindOf(doc.text) });
 			}
-			const first = [...files.keys()].find((slot) => !slot.startsWith("rule "));
+			const first = [...files].find(([slot, { key }]) => !slot.startsWith("rule ") && this.docs.get(key)!.repo === repo && !nested(repo, key))?.[0];
 			// A context file this session does not load is still the one to go on with: a second name beside it would hide it, or be hidden.
 			const there = (path: string) => (repo?.trees && !session ? repo.files.has(slashes(relative(repo.root, path))) : realDisk.kind(path) === "file");
-			const context = first ? this.docs.get(files.get(first)!.key)! : await this.place(names.map((name) => join(dir, name)).find(there) ?? contexts[0] ?? join(dir, "AGENTS.md"), repo);
+			const context = first ? this.docs.get(files.get(first)!.key)! : await this.place(names.map((name) => join(dir, name)).find(there) ?? contexts.find((path) => !nested(repo, path)) ?? join(dir, "AGENTS.md"), repo);
 			const skills = [...(session?.resolution.layers.find((layer) => layer.root === dir)?.config.skills ?? this.skillsOf(dir)), ...(top ? [".agents/skills", ".pi/skills"] : [])].map((name) => join(dir, name));
-			levels.unshift({ name: tilde(logical), logical, dir, repo, loads, context, ruleDir: ruleDirs[0], skillDir: skills[0], skillBytes: [...new Set(skills.flatMap((path) => skillFiles(path)).map(physical))].reduce((sum, path) => sum + skillCost(realDisk.read(path) ?? ""), 0) });
+			// New wording for this level stays in its own repository where a folder there can take it.
+			const own = (paths: string[]) => paths.find((path) => !nested(repo, path)) ?? paths[0];
+			levels.unshift({ name: tilde(logical), logical, dir, repo, loads, context, ruleDir: own(ruleDirs), skillDir: own(skills), skillBytes: [...new Set(skills.flatMap((path) => skillFiles(path)).map(physical))].reduce((sum, path) => sum + skillCost(realDisk.read(path) ?? ""), 0) });
 		}
 		return [await this.user(), ...levels];
 	}
@@ -279,8 +302,7 @@ export class Desk {
 
 	/** Indexes these paths; a link or a submodule on the way is indexed itself, so that what is behind it is found. */
 	private async include(repo: Repo | undefined, paths: string[]): Promise<void> {
-		const passes = (path: string) => ancestors(path).find((dir) => repo && dir !== repo.root && under(dir, repo.root) && /^1[26]0000$/.test(repo.files.get(slashes(relative(repo.root, dir))) ?? ""));
-		await repo?.trees?.include(paths.map((path) => passes(path) ?? path));
+		await repo?.trees?.include(paths.map((path) => passes(repo, path) ?? path));
 	}
 
 	/** Where new wording goes: the file of that name with the links on the way followed, with the text it has already. */
@@ -290,7 +312,9 @@ export class Desk {
 			const at = await repo.trees.base.real(path), file = at === undefined ? undefined : await repo.trees.base.file(at);
 			if (file) return this.doc(file, repo, repo.trees.base);
 			const doc = this.fresh(at ?? path, repo);
-			return at === undefined ? { ...doc, write: undefined, why: "a link or a submodule on the way leads out of its repository" } : doc;
+			if (at === undefined) return { ...doc, write: undefined, why: "a link or a submodule on the way leads out of its repository" };
+			this.docs.set(at, doc);
+			return doc;
 		}
 		const at = physical(path), doc = this.fresh(at, repo);
 		// The session reads no such file, but there is one: its text must not go unseen.
@@ -301,8 +325,7 @@ export class Desk {
 	fresh(path: string, repo: Repo | undefined): Doc {
 		const known = this.docs.get(path);
 		if (known) return known;
-		const app = checkoutOf(physical(this.options.cwd), realDisk);
-		const mine = this.options.target === "branch" && app.kind !== "none" && app.root === repo?.root;
+		const mine = this.mine(path);
 		return { key: path, file: repo ? `${this.label(repo)}/${slashes(relative(repo.root, path))}` : tilde(path), text: "", repo, ...(mine ? { write: "disk", disk: realDisk.read(path) } : this.options.target === "next" && repo?.trees ? { write: "commit" } : {}) };
 	}
 

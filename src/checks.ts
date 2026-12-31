@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
-import { dirname, extname, join, relative, sep } from "node:path";
+import { dirname, extname, isAbsolute, join, relative, sep } from "node:path";
 import type { Doc, Level } from "./desk.ts";
 import { runGit } from "./base-tree.ts";
-import { USER } from "./desk.ts";
-import { expandHome, under } from "./disk.ts";
+import { nested, passes, USER } from "./desk.ts";
+import { expandHome, physical, under } from "./disk.ts";
 import { entriesOf, sentencesOf } from "./entries.ts";
 
 // The checks in code, on the final state of the whole edit.
@@ -85,9 +85,21 @@ export async function deadReferences(text: string, doc: Doc, level: Level, after
 		return path.includes("/") || !files || ![...files].some((file) => file.endsWith(`/${path}`));
 	});
 	if (!dead.length || !repo || !doc.write) return dead;
+	const places = new Map<string, string[]>(), found = new Set<string>();
+	for (const name of dead) {
+		const paths: string[] = [];
+		for (const path of isAbsolute(name) || name.startsWith("~") ? [] : dirs.map((dir) => join(dir, name.replace(/\/$/, "")))) {
+			// Behind a link, the place it leads to counts.
+			const link = committed ? passes(repo, path, /^120000$/) : undefined;
+			if (link) await repo.trees!.include([link]);
+			const real = link ? await repo.trees!.base.real(path) : committed ? path : physical(path);
+			if (real === undefined ? existsSync(path) : there(real)) found.add(name);
+			// Git takes no path in a submodule for this question, and then answers for none of them.
+			else if (real !== undefined && real !== repo.root && under(real, repo.root) && !nested(repo, real)) paths.push(relative(repo.root, real).split(sep).join("/") + (name.endsWith("/") ? "/" : ""));
+		}
+		places.set(name, paths);
+	}
 	// What the repository ignores, such as a build folder, is never in a version and still real.
-	const places = new Map(dead.map((name) => [name, dirs.map((dir) => join(dir, name)).filter((path) => under(path, repo.root)).map((path) => relative(repo.root, path).split(sep).join("/") + (name.endsWith("/") ? "/" : ""))]));
-	// It fails for a path inside a submodule, which is then not ignored here.
 	const ignored = new Set((await runGit(repo.root, signal, ["check-ignore", "-z", "--stdin"], { input: [...places.values()].flat().map((path) => `${path}\0`).join(""), pathspecs: true, answers: [1, 128] })).out.split("\0"));
-	return dead.filter((name) => !places.get(name)!.some((path) => ignored.has(path)));
+	return dead.filter((name) => !found.has(name) && !places.get(name)!.some((path) => ignored.has(path)));
 }

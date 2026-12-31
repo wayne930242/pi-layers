@@ -49,6 +49,8 @@ export interface NextBranch {
 	trailers(key: string, ref: string): Promise<{ commit: string; values: string[] }[]>;
 	/** The commits of the branch, local and remote, that go on from this one. */
 	after(commit: string, ref: string): Promise<string[]>;
+	/** The files an edit's commit changed, with their text before and after it; none for a merge. */
+	changed(commit: string): Promise<{ path: string; before: string; after: string }[]>;
 	/** Whether merging `commit` into the base gives the base's own tree, at its tip or at a commit since they parted. */
 	landed(commit: string, base: string): Promise<boolean>;
 	close(): Promise<void>;
@@ -188,6 +190,10 @@ export function nextBranch(root: string, signal: AbortSignal): NextBranch {
 		async after(commit, ref) {
 			const { local, fetched } = await tips(ref);
 			return (await here(["rev-list", "--reverse", "--ancestry-path", ...[local, fetched].filter(Boolean), `^${commit}`])).split("\n").filter(Boolean);
+		},
+		async changed(commit) {
+			const paths = (await here(["diff-tree", "-r", "-z", "--no-renames", "--name-only", "--no-commit-id", commit])).split("\0").filter(Boolean);
+			return Promise.all(paths.map(async (path) => ({ path, before: await text(`${commit}^`, path), after: await text(commit, path) })));
 		},
 		close: async () => {
 			if (folder) await rm((await folder).dir, { recursive: true, force: true });
