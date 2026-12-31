@@ -9,9 +9,9 @@ import { loadRules } from "./rules.ts";
 import type { Snapshot } from "./snapshot.ts";
 import { isTrusted } from "./trust.ts";
 
-const names = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
+export const names = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
 
-interface Repository {
+export interface Repository {
 	root: string;
 	logical: string;
 	folders: string[];
@@ -26,6 +26,9 @@ export interface Instructions {
 	folders: Map<string, ContextFile | undefined>;
 	context: Map<string, string | undefined>;
 	keys: Map<string, string>;
+	/** The plain text of each context file, for an edit; without the line about its version. */
+	texts?: Map<string, string>;
+	rules?: Map<string, Map<string, Instruction>>;
 }
 
 /** Only a session in a linked worktree, or in a submodule of one, reads a base. */
@@ -87,10 +90,10 @@ const RULES = "rule ", CONTEXT = "context ", FOLDER = "folder ";
 type Loads = Map<string, Loaded>;
 
 /** The default AGENTS.md of a layer must not undo pi's choice of an override or sibling. */
-const leftToPi = (repo: Repository, fields: Fields, path: string) => !fields.declared.includes("context") && repo.folders.includes(dirname(path));
+export const leftToPi = (repo: Pick<Repository, "folders">, fields: Pick<Fields, "declared">, path: string) => !fields.declared.includes("context") && repo.folders.includes(dirname(path));
 
 /** The places are the same for every side: whether a file is listed is merged with the lists, and must not look like the file coming or going. */
-async function loadsOf(view: View, repo: Repository, contexts: Iterable<string>, dirs: Iterable<string>): Promise<Loads> {
+export async function loadsOf(view: View, repo: Repository, contexts: Iterable<string>, dirs: Iterable<string>): Promise<Loads> {
 	const files: Loads = new Map();
 	for (const dir of repo.folders) {
 		for (const path of names.map((name) => join(dir, name))) {
@@ -123,9 +126,10 @@ const inOrder = (a: string, b: string) => {
 	return at < 0 ? -1 : (left[at] ?? "").localeCompare(right[at] ?? "", "en");
 };
 
-interface RepositoryRead extends Omit<Instructions, "status"> {
+interface RepositoryRead extends Omit<Instructions, "status" | "rules" | "texts"> {
 	sha: string;
 	layers: Map<string, Layer>;
+	texts: Map<string, string>;
 	rules: Map<string, Map<string, Instruction>>;
 }
 
@@ -183,7 +187,7 @@ async function readRepository(s: Snapshot, repo: Repository, ref: string, signal
 		const conflict = await conflictOf(repo, trees, { fork, base, disk }, lists, own);
 		if (conflict) return `this branch changed ${conflict} (update the branch to read the base)`;
 
-		const out: RepositoryRead = { sha: trees.sha, folders: new Map(), context: new Map(), keys: new Map(), layers: new Map(), rules: new Map() };
+		const out: RepositoryRead = { sha: trees.sha, folders: new Map(), context: new Map(), keys: new Map(), texts: new Map(), layers: new Map(), rules: new Map() };
 		const chosen = async (slot: string): Promise<Instruction | undefined> => {
 			const file = own.has(slot) ? own.get(slot) : base.get(slot);
 			if (!file) return undefined;
@@ -199,6 +203,7 @@ async function readRepository(s: Snapshot, repo: Repository, ref: string, signal
 		};
 		const content = (path: string, file: Instruction) => {
 			out.keys.set(path, file.key);
+			out.texts.set(path, file.text);
 			return (file.version ?? "") + file.text;
 		};
 		for (const dir of repo.folders) {
@@ -275,7 +280,8 @@ async function conflictOf(repo: Repository, trees: Trees, { fork, base, disk }: 
 async function resolveBases(s: Snapshot, repos: Repository[], signal: AbortSignal): Promise<Snapshot> {
 	const instructions: Instructions = { status: [], folders: new Map(), context: new Map(), keys: new Map() };
 	const layers = new Map(s.resolution.layers.map((l) => [l.root, l]));
-	const rules = new Map<string, Map<string, Instruction>>();
+	const rules = new Map<string, Map<string, Instruction>>(), texts = new Map<string, string>();
+	Object.assign(instructions, { rules, texts });
 	instructions.status = await Promise.all(repos.map(async (repo) => {
 		const configured = s.trust.base?.get(repo.logical);
 		const ref = configured ?? "origin/HEAD";
@@ -288,6 +294,7 @@ async function resolveBases(s: Snapshot, repos: Repository[], signal: AbortSigna
 			for (const [path, file] of read.folders) instructions.folders.set(path, file);
 			for (const [path, text] of read.context) instructions.context.set(path, text);
 			for (const [path, key] of read.keys) instructions.keys.set(path, key);
+			for (const [path, text] of read.texts) texts.set(path, text);
 			for (const [root, layer] of read.layers) layers.set(root, layer);
 			for (const [dir, files] of read.rules) rules.set(dir, files);
 			return `${label} at ${read.sha.slice(0, 7)}`;

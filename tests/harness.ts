@@ -12,6 +12,14 @@ export interface ContextFile {
 export interface Harness {
 	/** What pi's base prompt options hold, for commands. */
 	base?: Record<string, unknown>;
+	/** Answers the fresh reader's call; it finds nothing unless a test says so. */
+	reader: (prompt: string) => string | Promise<string>;
+	/** The tools the session has active. */
+	active: string[];
+	/** What the user wrote in the session. */
+	said: string[];
+	/** Runs a registered tool; throws what it throws. */
+	tool(name: string, input: object): Promise<string>;
 	notices: Array<{ message: string; type?: string }>;
 	emitted: Array<{ channel: string; data: unknown }>;
 	mcp: Map<string, Record<string, unknown>>;
@@ -35,10 +43,13 @@ export interface Harness {
 export function harness(cwd: string, options: LayersOptions, trusted = true): Harness {
 	const handlers = new Map<string, Handler[]>();
 	const listeners = new Map<string, Array<(data: unknown) => void>>();
-	const h: Partial<Harness> = { notices: [], emitted: [], mcp: new Map(), commands: new Map() };
+	const h: Partial<Harness> = { notices: [], emitted: [], mcp: new Map(), commands: new Map(), reader: () => '{"findings":[]}', active: ["read", "edit", "write", "layers_edit"], said: [] };
+	const tools = new Map<string, { execute: (id: string, input: object, signal: undefined, update: undefined, ctx: unknown) => Promise<{ content: Array<{ text: string }> }> }>();
 	const pi = {
 		on: (event: string, handler: Handler) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
 		registerCommand: (name: string, def: { handler: (args: string, ctx: unknown) => unknown }) => h.commands!.set(name, def.handler),
+		registerTool: (tool: { name: string }) => tools.set(tool.name, tool as never),
+		getActiveTools: () => h.active,
 		registerMcpServer: (name: string, config: Record<string, unknown>) => h.mcp!.set(name, config),
 		unregisterMcpServer: (name: string) => h.mcp!.delete(name),
 		events: {
@@ -57,6 +68,19 @@ export function harness(cwd: string, options: LayersOptions, trusted = true): Ha
 		hasUI: true,
 		mode: "tui",
 		isProjectTrusted: () => trusted,
+		model: { id: "session-model" },
+		modelRegistry: {
+			streamSimple: (_model: unknown, context: { messages: Array<{ content: string }> }) => ({
+				result: async () => {
+					try {
+						return { stopReason: "stop", content: [{ type: "text", text: await h.reader!(context.messages[0]!.content) }] };
+					} catch (error) {
+						return { stopReason: "error", errorMessage: (error as Error).message, content: [] };
+					}
+				},
+			}),
+		},
+		sessionManager: { getBranch: () => h.said!.map((content) => ({ type: "message", message: { role: "user", content } })) },
 		getSystemPromptOptions: () => ({ cwd, contextFiles: [], ...h.base }),
 		ui: { notify: (message: string, type?: string) => h.notices!.push({ message, type }) },
 	};
@@ -67,6 +91,7 @@ export function harness(cwd: string, options: LayersOptions, trusted = true): Ha
 	};
 	createLayersExtension(options)(pi as never);
 	h.fire = fire;
+	h.tool = async (name, input) => (await tools.get(name)!.execute("t1", input, undefined, undefined, ctx)).content.map((block) => block.text).join("\n");
 	h.start = async () => void (await fire("session_start", { reason: "startup" }));
 	h.discover = async () => (await fire("resources_discover", { cwd, reason: "startup" })) as { skillPaths?: string[]; promptPaths?: string[] } | undefined;
 	h.prompt = async (contextFiles = []) => {

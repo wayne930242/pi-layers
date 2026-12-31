@@ -16,6 +16,29 @@ function gitOptions(cwd: string, signal: AbortSignal) {
 	const env = { ...Object.fromEntries(inherited), GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_OPTIONAL_LOCKS: "0" };
 	return { cwd, signal, env, killSignal: "SIGKILL" as const };
 }
+
+export interface GitCall {
+	env?: Record<string, string>;
+	input?: string;
+	/** Exit codes that are answers, not failures. */
+	answers?: number[];
+}
+
+/** One Git call for writing to `agents/next`, under the same protections as the reads. */
+export async function runGit(cwd: string, signal: AbortSignal, args: string[], call: GitCall = {}): Promise<{ code: number; out: string }> {
+	const { env, ...options } = gitOptions(cwd, signal);
+	const running = run("git", [...flags, ...args], { ...options, env: { ...env, ...call.env }, maxBuffer: 64 * 1024 * 1024 });
+	// Git may exit without reading its input; its exit code then says why.
+	running.child.stdin!.on("error", () => undefined).end(call.input ?? "");
+	try {
+		return { code: 0, out: (await running).stdout };
+	} catch (error) {
+		const { code, stdout } = error as { code?: unknown; stdout?: string };
+		if (typeof code === "number" && call.answers?.includes(code)) return { code, out: stdout ?? "" };
+		throw error;
+	}
+}
+
 const diffFlags = ["--no-ext-diff", "--no-textconv", "--no-abbrev", "--no-renames", "--raw", "-z"];
 
 export const unix = (text: string) => text.replaceAll("\r\n", "\n");

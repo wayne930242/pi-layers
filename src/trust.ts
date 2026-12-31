@@ -10,6 +10,10 @@ export interface TrustList {
 	file: string;
 	trusted: string[];
 	base?: Map<string, string>;
+	/** A generated file of the user level and the files it is made from, in order of preference. */
+	sources?: Map<string, string[]>;
+	/** Always-loaded bytes the user allows a level, by its folder. */
+	budget?: Map<string, number>;
 	/** Why the file was refused; a refused file trusts nothing. */
 	error?: string;
 }
@@ -53,10 +57,27 @@ function parse(file: string, text: string | undefined): TrustList {
 				base.set(physical(root), ref.trim());
 			}
 		}
-		return { file, trusted: paths.map((entry) => physical(entry)), base };
+		const sources = new Map(entries(raw, "sources", "generated files to lists of absolute paths").map(([path, list]) => {
+			const files = Array.isArray(list) ? list.map((entry) => (typeof entry === "string" ? expandHome(entry.trim()) : "")) : [];
+			if (!files.length || files.some((entry) => !isAbsolute(entry))) throw new Error('"sources" has to map generated files to lists of absolute paths');
+			return [path, files.map(physical)];
+		}));
+		const budget = new Map(entries(raw, "budget", "absolute folders to bytes").map(([path, bytes]) => {
+			if (typeof bytes !== "number" || !(bytes > 0)) throw new Error('"budget" has to map absolute folders to bytes');
+			return [path, bytes];
+		}));
+		return { file, trusted: paths.map((entry) => physical(entry)), base, sources, budget };
 	} catch (error) {
 		return { file, trusted: [], error: error instanceof Error ? error.message : String(error) };
 	}
+}
+
+function entries(raw: unknown, field: string, what: string): [string, unknown][] {
+	const value = (raw as Record<string, unknown>)[field];
+	if (value === undefined) return [];
+	const map = value !== null && typeof value === "object" && !Array.isArray(value) ? Object.entries(value).map(([key, entry]) => [expandHome(key.trim()), entry] as [string, unknown]) : undefined;
+	if (!map || map.some(([key]) => !isAbsolute(key))) throw new Error(`"${field}" has to map ${what}`);
+	return map.map(([key, entry]) => [physical(key), entry]);
 }
 
 /** Whether a layer at `root` (standing for `logicalRoot`) is trusted. */

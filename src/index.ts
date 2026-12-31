@@ -4,6 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { inWorktree, replaceContext, startBases } from "./base.ts";
 import { type ContextFile, layerContextFiles, nativeContextFiles } from "./context.ts";
 import { expandHome, physical } from "./disk.ts";
+import { registerEditTool } from "./edit-tool.ts";
 import { describeLoads, otherRuleFiles } from "./loads.ts";
 import { createServerSync } from "./mcp.ts";
 import { applyToPrompt } from "./prompt.ts";
@@ -59,6 +60,9 @@ export function createLayersExtension(options: LayersOptions = {}) {
 		let waiting: Array<(resolution: ResolvedEvent) => void> = [];
 		const syncServers = createServerSync(pi, options.disposeTimeoutMs);
 		const told = new Set<string>();
+		const editing = registerEditTool(pi, {
+			trustFile: () => options.trustFile ?? defaultTrustFile(),
+		});
 
 		const tell = (notify: Notify | undefined, key: string, message: string, type: "info" | "warning") => {
 			if (told.has(key)) return;
@@ -190,6 +194,10 @@ export function createLayersExtension(options: LayersOptions = {}) {
 			prepare(disk, trusted, ctx.ui?.notify.bind(ctx.ui), true);
 		});
 		pi.on("session_tree", rearm);
+
+		pi.on("input", (event) => {
+			if (event.source !== "extension") editing.heard();
+		});
 
 		pi.on("tool_result", (event, ctx) => {
 			if (pending.length === 0) return undefined;
