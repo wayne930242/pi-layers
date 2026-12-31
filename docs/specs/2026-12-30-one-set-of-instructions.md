@@ -165,7 +165,7 @@ A finding sends the edit back. The writer cannot wave it through. After the thir
 
 The hash covers a statement with the header of its file and the headings it stands under, since they say what it is about. Of several edits that moved a copy, one whose wording still waits is enough to wait. A copy whose wording is itself owed, as after a move up and back down, is not offered.
 
-The trailers only remind and hold back; they never free a removal. An edit that removes a copy and sends no new wording is checked by itself: every entry of the same `look` that stays in another repository has to stand in its base.
+The trailers only remind and hold back; they never free a removal. Every removal without a new wording in its place is checked by itself: each entry of the same `look` that stays in another repository has to stand in its base, or in the commit the removal waits for.
 
 An edit that words waiting wording anew hands its removals on to the new wording. A wrong guess leaves a copy too many, never one too few. The ids are made from the path in the repository, so every checkout finds the entry.
 

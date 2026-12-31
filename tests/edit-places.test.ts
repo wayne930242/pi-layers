@@ -336,13 +336,49 @@ test("a copy no edit has linked goes only once what stays in its place is in the
 	publish(b);
 	await edit(h, { ...ask, words: ["squash"] }, { text: squash, answer: () => "replace" });
 	const drop = async (words: string[]) => h.tool("layers_edit", { action: "apply", reason: "x", answers: ids(await look(h, { words, level: root }), (entry) => (entry.includes("apps/b") ? "remove" : "keep")) });
-	await refused([root, b], () => drop(ask.words), /stays until \[\w+\] in umbrella\/AGENTS\.md, which is on agents\/next only, has landed/);
+	await refused([root, b], () => drop(ask.words), /stays for now: \[\w+\] in umbrella\/AGENTS\.md is on agents\/next only and has to land first/);
 	// Words that only this one holds: nothing to do with the other.
 	await edit(h, { words: ["something else"], level: root }, { answer: () => "remove" });
 	deliver["fast-forward"](root);
 	publish(root);
 	await edit(h, ask, { answer: (entry) => (entry.includes("apps/b") ? "remove" : "keep") });
 	assert.doesNotMatch(next(b), /colleague|Something else/);
+});
+
+test("new text on another matter does not let a copy go before what stays has landed", async (t) => {
+	const colleague = "- One colleague approves, then everything becomes a single commit.\n", title = "- Start each commit title with the ticket number.";
+	const { h, root, a, b, dir, configure } = umbrella(t), only = (entry: string) => (entry.includes("colleague") ? "remove" : "keep");
+	configure({ trusted: [dir, root, a, b] });
+	save(b, { "AGENTS.md": colleague });
+	publish(b);
+	await edit(h, { words: ["squash"], level: root }, { text: squash, answer: () => "replace" });
+	// The text goes beside the copy, or to the user's own file: both are in force at once.
+	for (const level of [b, "user"]) await refused([root, b], () => edit(h, { words: ["squash", "colleague"], level }, { text: title, answer: only }), /stays for now[^]*has to land first/);
+	// It goes where the statement that stays is: the copy waits for that commit.
+	await edit(h, { words: ["squash", "colleague"], level: root }, { text: title, answer: only });
+	assert.throws(() => next(b));
+	assert.match(await look(h, zzz(root)), /2 removals wait/);
+});
+
+test("a rule's header in the base, or an open edit on another matter, holds no removal back", async (t) => {
+	const { h, root, b } = umbrella(t, { "AGENTS.md": "Umbrella intro line.\n\n- Use tabs for indentation.\n", ".pi/layer.json": '{"rules":[".pi/rules"]}', ".pi/rules/migrations.md": '---\npaths: ["**/migrations/*.sql"]\n---\nWrite each migration so that it can run twice.\n' });
+	save(b, { "AGENTS.md": "- Every file in migrations has to be safe to run again.\n" });
+	publish(b);
+	await edit(h, { words: ["tabs"], level: root }, { text: "- Use tabs of width four for indentation.", answer: () => "replace" });
+	save(root, { "AGENTS.md": "Umbrella intro line.\n\n- Use tabs for indentation, spaces for tables.\n" });
+	publish(root);
+	await refused([root, b], () => edit(h, { words: ["migration", "tabs"], level: root }, { answer: (entry) => (entry.includes("apps/b") ? "remove" : "keep") }), /is an open edit\. Settle the open edits/);
+	await edit(h, { words: ["migration"], level: root }, { answer: (entry) => (entry.includes("apps/b") ? "remove" : "keep") });
+	assert.doesNotMatch(next(b), /safe to run/);
+});
+
+test("on a branch, a checkout behind its base is named as the reason a copy stays, not agents/next", async (t) => {
+	const text = (heading: string) => `# ${heading}\n\nUmbrella intro line.\n\n${squash}\n`, { root, a, session } = umbrella(t, { "AGENTS.md": text("Git"), ".pi/layer.json": "{}" });
+	const old = read(root, "rev-parse", "HEAD").trim();
+	save(root, { "AGENTS.md": text("Git and reviews") });
+	publish(root);
+	git(root, "reset", "-q", "--hard", old);
+	await refused([root, a], () => edit(session(a), { words: ["squash"], level: a, target: "branch" }, { answer: (entry) => (entry.startsWith("umbrella/AGENTS") ? "keep" : "remove") }), /not in the base the way this checkout has it/);
 });
 
 test("a statement in an unlisted file is replaced in a file the layer lists", async (t) => {

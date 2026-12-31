@@ -111,7 +111,7 @@ async function owedOf(desk: Desk, repos: Repo[], user: Level): Promise<Owed[]> {
 /** Whether an entry, with the header and the headings it stands under, is in its repository's base. */
 export async function inBase({ doc, open, said }: Match): Promise<boolean> {
 	const repo = doc.repo!;
-	return open !== "added" && statementsOf(await repo.next.text(repo.tip!.base, slashes(repo, doc))).has(said);
+	return open !== "added" && entriesOf("", await repo.next.text(repo.tip!.base, slashes(repo, doc))).some((entry) => entry.said === said);
 }
 
 /** Edits of `agents/next` in files the base changed as well, against the base's text. */

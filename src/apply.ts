@@ -163,13 +163,19 @@ export async function apply(desk: Desk, query: Query, edit: Edit, means: Means):
 	if (!text && !dropped.length && !restored.length) throw new Refusal("nothing to do: no new text, and every entry is kept");
 	const wording = dropped.filter(({ id, open }) => open !== "added" && given.get(id)!.answer !== "remove");
 	if (!text && wording.length) throw new Refusal(`merge and replace need the new text: ${wording.map(({ id }) => id).join(", ")}`);
-	// Nothing takes the place of what goes here, so what stays elsewhere has to be in force already.
-	if (!text) for (const kept of found.matches) {
-		const lost = dropped.find(({ doc, open }) => open !== "added" && doc.repo !== kept.doc.repo);
-		if (!lost || goes(kept) || !kept.doc.repo?.tip || await inBase(kept)) continue;
-		throw new Refusal(`[${lost.id}] stays until [${kept.id}] in ${kept.doc.file}, which is on ${NEXT} only, has landed. If the two have nothing to do with each other, look again with words that only the first one holds`);
-	}
 	const place = text ? await placeOf(desk, chosen, edit, text, dropped) : undefined;
+	// Nothing takes the place of what is removed, so what stays elsewhere has to be in force already.
+	for (const kept of found.matches) {
+		// An open edit is listed whatever the words are; one that holds none of them is about something else.
+		if (goes(kept) || !kept.doc.repo?.tip || (kept.open === "added" && !mentions(kept.text, query.words))) continue;
+		const lost = dropped.find(({ id, doc, open }) => open !== "added" && given.get(id)!.answer === "remove" && doc.repo !== kept.doc.repo);
+		// A copy that waits for the new wording waits for the commit it is in, with all that stands there.
+		if (!lost || (place?.doc.write === "commit" && place.doc.repo === kept.doc.repo) || await inBase(kept)) continue;
+		const until = kept.open === "added" ? `is an open edit. Settle the open edits of that repository first, in an edit that keeps [${lost.id}]`
+			: target === "branch" ? 'is not in the base the way this checkout has it. Bring that checkout up to date or land the change, or use target "next"'
+			: `is on ${NEXT} only and has to land first`;
+		throw new Refusal(`[${lost.id}] stays for now: [${kept.id}] in ${kept.doc.file} ${until}. If the two have nothing to do with each other, look again with words that only the first one holds`);
+	}
 
 	// The new state of every file.
 	const after = new Map<Doc, string | undefined>();
