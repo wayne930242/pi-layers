@@ -55,6 +55,7 @@ test("a rewrite puts the new wording where the old entry stood and leaves the re
 	const id = (line: string) => entriesOf("f", text).find((e) => e.text === line)!.id;
 	const run = (drop: string[], ...add: Parameters<typeof rewrite>[3][number][]) => rewrite("f", text, new Set(drop.map(id)), add);
 	assert.equal(run(["- one"], { text: "- 1", at: id("- one") }), text.replace("- one", "- 1"));
+	assert.equal(run(["- one"], { text: "uno\ndue", at: id("- one") }), text.replace("- one", "- uno\n  due"), "plain wording in the place of an item is an item");
 	assert.equal(run(["only"]), "# A\n\n- one\n- two\n\n## C\n\nlast\n", "an emptied section goes with its heading");
 	assert.equal(run(["last"], { text: "new", at: id("last") }), text.replace("last", "new"));
 	assert.equal(run([], { text: "- three", under: "A" }), text.replace("last\n", "last\n\n- three\n"));

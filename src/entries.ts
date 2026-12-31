@@ -128,6 +128,9 @@ export function rewrite(file: string, input: string, drop: ReadonlySet<string>, 
 	for (const { text, at, under } of additions) {
 		const list = blocksOf(text.replace(/^\n+|\s+$/g, "")).blocks;
 		let place = at === undefined ? -1 : ids.indexOf(at);
+		const marker = place >= 0 && list.length === 1 && list[0]!.kind === "text" ? /^ *(?:[-*+]|\d+[.)]) +/.exec(blocks[place]!.text)?.[0] : undefined;
+		// Plain wording that takes the place of a list item becomes one.
+		if (marker) list[0] = { ...list[0]!, kind: "item", text: marker + list[0]!.text.replaceAll("\n", `\n${" ".repeat(marker.length)}`) };
 		if (list[0]?.kind === "header") place = -1;
 		else if (place < 0 && under !== undefined) {
 			const wanted = title({ text: under });
