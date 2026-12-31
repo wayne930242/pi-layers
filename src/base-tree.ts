@@ -95,8 +95,8 @@ export interface BaseTree {
 	read(path: string): Promise<Instruction | undefined>;
 	changed(path: string): Promise<boolean>;
 	markdown(dir: string): Promise<Map<string, Instruction>>;
-	/** Asked after the reads: an instruction file the branch changed and the base moved or removed. Which text succeeds it is a guess, so none is made. */
-	conflict(files: string[], dirs: string[]): Promise<string | undefined>;
+	/** Asked after the reads, with every path they loaded: a file the branch changed and the base moved, removed or stopped loading. Which text succeeds it is a guess, so none is made. */
+	conflict(files: string[], dirs: string[], loaded: Set<string>): Promise<string | undefined>;
 	close(): void;
 }
 
@@ -167,7 +167,7 @@ export async function openTree(root: string, ref: string, signal: AbortSignal): 
 		const stat = diskEntry(path);
 		// On a case-insensitive volume AGENTS.MD can alias AGENTS.md. Only
 		// the spelling on disk counts as an untracked file.
-		if (stat && !original.has(name) && /^(AGENTS|CLAUDE)\.md$/i.test(basename(path)) && !readdirSync(dirname(path)).includes(basename(path))) return false;
+		if (stat && !original.has(name) && !readdirSync(dirname(path)).includes(basename(path))) return false;
 		const text = stat?.isSymbolicLink() ? readlinkSync(path) : realDisk.read(path);
 		const hash = (body: string) => createHash(sha.length === 64 ? "sha256" : "sha1").update(`blob ${Buffer.byteLength(body)}\0`).update(body).digest("hex");
 		const mode = stat?.isSymbolicLink() ? "120000" : stat && (stat.mode & 0o111) ? "100755" : "100644";
@@ -242,28 +242,49 @@ export async function openTree(root: string, ref: string, signal: AbortSignal): 
 		await walk(dir);
 		return files;
 	}
-	async function conflict(files: string[], dirs: string[]) {
-		// A linked rule folder is listed under its own name, its files under the target's.
-		const folders = new Set(dirs);
-		for (const dir of dirs) {
-			folders.add(physical(dir));
-			const found = await locate(dir);
-			if (found) folders.add(found.path);
+	/** What the checkout itself loads of these: each file by its own name and by the one its links lead to, and every folder they lie in. */
+	function onDisk(files: string[], dirs: string[]) {
+		const found = new Set<string>(), folders = new Set(dirs), seen = new Set<string>();
+		function visit(path: string) {
+			const real = physical(path), kind = realDisk.kind(real);
+			if (!under(real, root)) return;
+			if (kind === "file") for (const name of [path, real]) found.add(name);
+			if (kind !== "dir" || seen.has(real)) return;
+			seen.add(real);
+			folders.add(real);
+			for (const name of readdirSync(real)) if (name.endsWith(".md") || realDisk.kind(join(real, name)) === "dir") visit(join(real, name));
 		}
-		const listed = new Set(files);
+		for (const path of [...files, ...dirs]) visit(path);
+		return { found, folders };
+	}
+	const inSubmodule = (name: string) => name.split("/").some((_, i, parts) => [original.get(parts.slice(0, i).join("/")), current(parts.slice(0, i).join("/"))].some((entry) => entry?.mode === "160000"));
+	async function conflict(files: string[], dirs: string[], loaded: Set<string>) {
+		const { found, folders } = onDisk(files, dirs);
+		await include([...found].map((path) => join(root, rel(path).split("/")[0]!)));
+		const own: string[] = [];
+		for (const path of found) if (!inSubmodule(rel(path)) && await changed(path)) own.push(path);
+		if (!own.length) return undefined;
+		if (fork !== sha) await scanHistory();
+		// A linked rule folder is listed under its own name, its files under the target's.
+		for (const dir of dirs) {
+			const target = await locate(dir);
+			if (target) folders.add(target.path);
+		}
+		const listed = new Set([...files, ...found]);
 		const counts = (path: string) => listed.has(path) || (path.endsWith(".md") && [...folders].some((dir) => under(path, dir)));
 		const isLink = (entry: Entry | undefined) => entry?.mode === "120000";
-		let gone: string | undefined;
+		let touched: Set<string> | undefined, gone: string | undefined;
+		const branchHad = async (name: string) => original.has(name) || (touched ??= new Set((await git("log", ...diffFlags.filter((flag) => flag !== "--raw"), "--name-only", "--format=", `${sha}..HEAD`, "--", ...[...indexed].map((path) => rel(path) || "."))).split("\0"))).has(name);
 		for (const name of new Set([...delta.keys(), ...history.keys()])) {
 			const path = join(root, name), entry = current(name), stat = diskEntry(path);
-			if (!counts(path) || (entry && (!stat || isLink(entry) === stat.isSymbolicLink()))) continue;
-			// A file the base added and moved since the fork was never the branch's.
-			if (!stat) gone ??= original.has(name) ? name : undefined;
-			else if (await changed(path)) return name;
+			if ((entry && (!isLink(entry) || isLink(original.get(name)))) || !counts(path)) continue;
+			if (stat && !(isLink(entry) && stat.isSymbolicLink()) && await changed(path)) return `${name}, which the base moved or removed`;
+			// Gone here too: any file the branch changed may hold its text. One the base added and moved since the fork was never the branch's.
+			if (!stat && !gone && await branchHad(name)) gone = name;
 		}
-		// Gone on both sides: agreed, unless the branch has an instruction file of its own that may be the same one under another name.
-		if (gone) for (const [name, own] of decisions) if (own && !original.has(name) && !current(name) && diskEntry(join(root, name)) && counts(join(root, name))) return gone;
-		return undefined;
+		if (gone) return `${gone}, which the base moved or removed`;
+		const lost = own.find((path) => !loaded.has(path));
+		return lost && `${rel(lost)}, which the base no longer loads`;
 	}
 	return { sha, include, read, changed, markdown, conflict, close: () => blobs?.close() };
 }

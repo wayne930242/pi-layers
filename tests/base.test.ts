@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { buildFixture, buildNestedTree, git, put } from "./fixture.ts";
@@ -701,6 +701,90 @@ test("LR-F003 a rule the branch moved and the base renamed: the repository stays
 	assert.match(systemPrompt, /branch rule/);
 	assert.doesNotMatch(systemPrompt, /rule a|latest/);
 	staysOnDisk(h, rules + "a.md");
+});
+
+type Edit = (put: (name: string, text: string) => void, mv: (from: string, to: string) => void, root: string) => void;
+const link = (target: string, name: string): Edit => (_, __, root) => { rmSync(join(root, name), { force: true }); mkdirSync(dirname(join(root, name)), { recursive: true }); symlinkSync(target, join(root, name)); };
+const both = (...edits: Edit[]): Edit => (...args) => edits.forEach((edit) => edit(...args));
+const move = (from: string, to: string, text: string): Edit => (put, mv) => { mv(from, to); put(to, text); };
+const write = (name: string, text: string): Edit => (put) => put(name, text);
+const linked = (target: string, name: string) => both(write(target, "SHARED"), link(name.includes("/") ? `../../${target}` : target, name));
+const list = (...dirs: string[]) => write(layer, JSON.stringify({ rules: dirs }));
+const moveFolder = both(move("policy/a/x.md", "policy/b/x.md", "BASE"), list("policy/b"));
+const policy = both(write("policy/a/x.md", "SHARED"), list("policy/a"));
+/** What both start from, what each side does, the file the notice names, and whether the base stopped loading it. */
+const splits: [string, Edit, Edit, Edit, string, boolean?][] = [
+	["a new rule in a folder the base moved", policy, moveFolder, write("policy/a/n.md", "BRANCH"), "policy/a/n.md", true],
+	["a rule renamed in a folder the base moved", policy, moveFolder, move("policy/a/x.md", "policy/a/y.md", "BRANCH"), "policy/a/x.md"],
+	["a rule in a folder the base no longer lists", policy, list(), write("policy/a/x.md", "BRANCH"), "policy/a/x.md", true],
+	["the target of a rule's link the base points elsewhere", linked("docs/a.md", rules + "a.md"), both(write("docs/b.md", "BASE"), link("../../docs/b.md", rules + "a.md")), write("docs/a.md", "BRANCH"), "docs/a.md", true],
+	["the target of a rule's link the base made a file", linked("docs/a.md", rules + "a.md"), (put, mv, root) => { rmSync(join(root, rules, "a.md")); mv("docs/a.md", rules + "a.md"); put(rules + "a.md", "BASE"); }, write("docs/a.md", "BRANCH"), "docs/a.md"],
+	["the target of a linked context file", linked("docs/a.md", "CLAUDE.md"), both(move("docs/a.md", "docs/b.md", "BASE"), link("docs/b.md", "CLAUDE.md")), write("docs/a.md", "BRANCH"), "docs/a.md"],
+	["the target of a context link the base points elsewhere", linked("docs/a.md", "CLAUDE.md"), both(write("docs/b.md", "BASE"), link("docs/b.md", "CLAUDE.md")), write("docs/a.md", "BRANCH"), "docs/a.md", true],
+	["a rule in a linked folder inside a rule folder", both(write("shared/a.md", "SHARED"), link("../../shared", rules + "sub")), move("shared/a.md", "shared/b.md", "BASE"), write("shared/a.md", "BRANCH"), "shared/a.md"],
+	["a rule both moved, the base leaving a link", write(rules + "a.md", "SHARED"), both(move(rules + "a.md", rules + "b.md", "BASE"), link("b.md", rules + "a.md")), move(rules + "a.md", rules + "c.md", "BRANCH"), rules + "a.md"],
+	["a rule merged into another", both(write(rules + "a.md", "SHARED"), write(rules + "c.md", "other")), move(rules + "a.md", rules + "b.md", "BASE"), move(rules + "a.md", rules + "c.md", "BRANCH"), rules + "a.md"],
+	["a rule merged into the context file", write(rules + "a.md", "SHARED"), move(rules + "a.md", rules + "b.md", "BASE"), move(rules + "a.md", agents, "BRANCH"), rules + "a.md"],
+];
+const editing = (root: string, edit: Edit) => edit((name, text) => put(join(root, name), text), (from, to) => { mkdirSync(dirname(join(root, to)), { recursive: true }); git(root, "mv", "-f", from, to); }, root);
+for (const [what, start, base, branch, name, unlisted] of splits) test(`C4 the branch's version loads alone: ${what}`, async (t) => {
+	const { main, wt, session } = project(t);
+	if (what.includes("context link") || what.includes("linked context")) git(main, "rm", "-q", agents);
+	editing(main, start);
+	commit(main);
+	git(main, "update-ref", "refs/heads/start", "HEAD");
+	git(wt, "reset", "-q", "--hard", "start");
+	editing(main, base);
+	commit(main);
+	git(main, "update-ref", "refs/remotes/origin/HEAD", "HEAD");
+	editing(wt, branch);
+	const h = session();
+	await h.start();
+	const { systemPrompt } = await h.prompt([file(wt, existsSync(join(wt, agents)) ? agents : "CLAUDE.md")]);
+	assert.match(systemPrompt, /BRANCH/);
+	assert.doesNotMatch(systemPrompt, /BASE/);
+	assert.match(h.notices.map((n) => n.message).join("\n"), new RegExp(`this branch changed ${name.replaceAll(".", "\\.")}, which the base ${unlisted ? "no longer loads" : "moved or removed"} .*; using disk`));
+});
+
+test("C4-F002 the branch's own rule landed, then both renamed it", async (t) => {
+	const { main, wt, advance, session } = project(t);
+	for (const root of [main, wt]) put(join(root, rules, "n.md"), "SHARED");
+	commit(wt);
+	advance("landed");
+	editing(main, move(rules + "n.md", rules + "m.md", "BASE"));
+	advance();
+	editing(wt, move(rules + "n.md", rules + "p.md", "BRANCH"));
+	const h = session();
+	await h.start();
+	const { systemPrompt } = await h.prompt([file(wt)]);
+	assert.match(systemPrompt, /BRANCH/);
+	assert.doesNotMatch(systemPrompt, /BASE/);
+	staysOnDisk(h, rules + "n.md");
+});
+
+test("C4-F003 a context file the branch made a link leaves the other folders their base", async (t) => {
+	const { main, wt, advance, session } = project(t, { "CLAUDE.md": "SHARED", [rules + "k.md"]: "SHARED" });
+	put(join(main, "CLAUDE.md"), "BASE sibling");
+	put(join(main, rules, "k.md"), "BASE rule");
+	advance();
+	editing(wt, link(agents, "CLAUDE.md"));
+	const h = session();
+	await h.start();
+	assert.match((await h.prompt([file(wt)])).systemPrompt, /old[^]*BASE rule/);
+	assert.deepEqual(h.notices, []);
+});
+
+test("C4-F005 a rename of the base that only changes case is read from the base", async (t) => {
+	const { main, wt, advance, session } = project(t, { [rules + "Aa.md"]: "SHARED" });
+	git(main, "mv", rules + "Aa.md", rules + "aa.md");
+	put(join(main, rules, "aa.md"), "BASE");
+	advance();
+	const h = session();
+	await h.start();
+	const { systemPrompt } = await h.prompt([file(wt)]);
+	assert.match(systemPrompt, /BASE/);
+	assert.doesNotMatch(systemPrompt, /SHARED/);
+	assert.deepEqual(h.notices, []);
 });
 
 test("renames the branch has no part in are read from the base", async (t) => {

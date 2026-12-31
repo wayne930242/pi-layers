@@ -108,11 +108,19 @@ async function readRepository(s: Snapshot, repo: Repository, ref: string, signal
 			if (layer) out.layers.set(root, layer);
 		}
 		await tree.include([...out.layers.values()].flatMap(scope));
+		// What this read loads, by its own names and by the files its links lead to.
+		const loaded = new Set<string>();
 		for (const dir of repo.folders) {
 			const paths = names.map((name) => join(dir, name));
 			let onDisk = realDisk.kind(paths[0]!) === "file";
 			for (const path of paths) onDisk ||= await tree.changed(path);
 			out.folders.set(dir, undefined);
+			const pick = paths.find((path) => realDisk.kind(path) === "file");
+			for (const path of paths) {
+				loaded.add(path);
+				// pi loads one file of a folder, so nothing is lost with the others.
+				if (onDisk || !pick || physical(path) !== physical(pick)) loaded.add(physical(path));
+			}
 			for (const path of paths) {
 				const text = onDisk ? realDisk.read(path) : undefined;
 				const file = onDisk ? undefined : await tree.read(path);
@@ -139,12 +147,16 @@ async function readRepository(s: Snapshot, repo: Repository, ref: string, signal
 		// The branch's own file and the base's successor of it must not load together, and neither may be lost.
 		const local = repo.candidates.flatMap((root) => disk.get(root) ?? []);
 		const layers = [...local, ...out.layers.values()];
+		for (const root of repo.candidates) loaded.add(join(root, LAYER_FILE));
+		for (const path of out.context.keys()) loaded.add(path);
+		for (const key of out.keys.values()) loaded.add(physical(key));
+		for (const files of out.rules.values()) for (const [path, file] of files) loaded.add(path).add(physical(file.key));
 		const moved = await tree.conflict([
 			...repo.folders.flatMap((dir) => names.map((name) => join(dir, name))),
 			...repo.candidates.map((root) => join(root, LAYER_FILE)),
 			...layers.flatMap((layer) => layer.config.context.map((name) => join(layer.root, name))),
-		], [...dirs, ...local.flatMap((layer) => layer.config.rules.map((name) => join(layer.root, name)))]);
-		if (moved) return `this branch changed ${moved}, which the base moved or removed (update the branch to read the base)`;
+		], [...dirs, ...local.flatMap((layer) => layer.config.rules.map((name) => join(layer.root, name)))], loaded);
+		if (moved) return `this branch changed ${moved} (update the branch to read the base)`;
 		return out;
 	} finally {
 		tree.close();

@@ -22,7 +22,7 @@ Notable changes are recorded here in [Keep a Changelog][format] style.
 - Nested worktrees use the inner checkout’s instructions, and explicit context files load independently.
 - Git reads ignore inherited repository variables, disable external helpers and no longer require the `--no-lazy-fetch` option.
 - `log.diffMerges` in a Git configuration no longer runs a merge driver during a base read.
-- When the branch changed an instruction file that the base moved or removed, the repository stays on disk with a notice. Its text no longer loads beside the base's copy under another name.
+- When the branch changed an instruction file that the base moved, removed or no longer loads, the repository stays on disk with a notice. Its text no longer loads beside the base's copy under another name.
 - CRLF line endings written by `core.autocrlf` no longer count as a change of the branch.
 - A failed Git read names its repository and reason and leaves the others their base. `/layers` mentions a skipped base only in linked worktrees.
 
