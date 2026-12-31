@@ -286,8 +286,10 @@ export async function openTrees(root: string, ref: string, signal: AbortSignal):
 		at: (side, path) => (side === "fork" ? original : current).get(rel(path)),
 		history,
 		async landed(file) {
+			const links = linksTo(file.path);
+			await include(links.map(([path]) => join(root, relative(root, path).split(sep)[0]!)));
 			let later = false;
-			for (const [path, ids] of [...linksTo(file.path), ...(under(file.key, root) ? [[file.key, file.ids] as const] : [])]) {
+			for (const [path, ids] of [...links, ...(under(file.key, root) ? [[file.key, file.ids] as const] : [])]) {
 				if (ids.includes(original.get(rel(path))?.oid ?? "")) continue;
 				const versions = await history(path);
 				if (!ids.some((version) => versions.has(version))) return false;
