@@ -132,8 +132,12 @@ function sessionView({ instructions }: Snapshot): View {
 
 /** The link or submodule a path of this repository passes on its way. */
 export const passes = (repo: Repo | undefined, path: string, modes = /^1[26]0000$/): string | undefined => repo && ancestors(path).find((dir) => dir !== repo.root && under(dir, repo.root) && modes.test(repo.files.get(slashes(relative(repo.root, dir))) ?? ""));
-/** Whether a path stands in a submodule of this repository. */
-export const nested = (repo: Repo | undefined, path: string) => passes(repo, path, /^160000$/) !== undefined;
+/** Whether a path stands in a submodule of this repository; without a base the disk tells. */
+export const nested = (repo: Repo | undefined, path: string) => {
+	if (!repo || repo.trees) return passes(repo, path, /^160000$/) !== undefined;
+	const at = checkoutOf(dirname(path), realDisk);
+	return under(path, repo.root) && at.kind !== "none" && at.root !== repo.root;
+};
 
 export class Desk {
 	readonly trust: TrustList;
@@ -247,7 +251,7 @@ export class Desk {
 			if (at === this.userDir || seen.has(logical)) continue;
 			seen.add(logical);
 			const repo = place.kind === "none" ? undefined : await this.repo(place.root);
-			if (repo?.reason?.endsWith("not trusted")) {
+			if (repo?.reason?.endsWith("not trusted") && !isTrusted(this.trust, at, logical)) {
 				this.skipped.push(`${repo.reason}, not searched`);
 				continue;
 			}
@@ -286,11 +290,14 @@ export class Desk {
 			const first = [...files].find(([slot, { key }]) => !slot.startsWith("rule ") && this.docs.get(key)!.repo === repo && !nested(repo, key))?.[0];
 			// A context file this session does not load is still the one to go on with: a second name beside it would hide it, or be hidden.
 			const there = (path: string) => (repo?.trees && !session ? repo.files.has(slashes(relative(repo.root, path))) : realDisk.kind(path) === "file");
-			const context = first ? this.docs.get(files.get(first)!.key)! : await this.place(names.map((name) => join(dir, name)).find(there) ?? contexts.find((path) => !nested(repo, path)) ?? join(dir, "AGENTS.md"), repo);
-			const skills = [...(session?.resolution.layers.find((layer) => layer.root === dir)?.config.skills ?? this.skillsOf(dir)), ...(top ? [".agents/skills", ".pi/skills"] : [])].map((name) => join(dir, name));
-			// New wording for this level stays in its own repository where a folder there can take it.
+			// Where the layer lists files of submodules alone, sessions below it would not load a file beside them.
+			const foreign = config?.declared.includes("context") && contexts.length > 0 && contexts.every((path) => nested(repo, path)) ? contexts[0] : undefined;
+			const context = first ? this.docs.get(files.get(first)!.key)! : await this.place(foreign ?? names.map((name) => join(dir, name)).find(there) ?? contexts.find((path) => !nested(repo, path)) ?? join(dir, "AGENTS.md"), repo);
+			const listed = (session?.resolution.layers.find((layer) => layer.root === dir)?.config.skills ?? this.skillsOf(dir)).map((name) => join(dir, name));
+			const skills = [...listed, ...(top ? [".agents/skills", ".pi/skills"] : []).map((name) => join(dir, name))];
+			// New wording for this level stays in its own repository, in a folder the layer lists: sessions below it load no other. Where all of those are in submodules, `place` refuses.
 			const own = (paths: string[]) => paths.find((path) => !nested(repo, path)) ?? paths[0];
-			levels.unshift({ name: tilde(logical), logical, dir, repo, loads, context, ruleDir: own(ruleDirs), skillDir: own(skills), skillBytes: [...new Set(skills.flatMap((path) => skillFiles(path)).map(physical))].reduce((sum, path) => sum + skillCost(realDisk.read(path) ?? ""), 0) });
+			levels.unshift({ name: tilde(logical), logical, dir, repo, loads, context, ruleDir: own(config?.rules.length ? ruleDirs.slice(0, new Set(config.rules).size) : ruleDirs), skillDir: own(listed.length ? listed : skills), skillBytes: [...new Set(skills.flatMap((path) => skillFiles(path)).map(physical))].reduce((sum, path) => sum + skillCost(realDisk.read(path) ?? ""), 0) });
 		}
 		return [await this.user(), ...levels];
 	}
@@ -307,6 +314,7 @@ export class Desk {
 
 	/** Where new wording goes: the file of that name with the links on the way followed, with the text it has already. */
 	async place(path: string, repo: Repo | undefined): Promise<Doc> {
+		if (nested(repo, path)) return { ...this.fresh(path, repo), write: undefined, why: "it stands in a submodule, and new wording of this level stays in its own repository; choose the level of the submodule, or list a file or folder of this one in .pi/layer.json" };
 		if (this.options.target === "next" && repo?.trees) {
 			await this.include(repo, [path]);
 			const at = await repo.trees.base.real(path), file = at === undefined ? undefined : await repo.trees.base.file(at);
@@ -335,6 +343,8 @@ export class Desk {
 		const loads: Load[] = [];
 		const add = async (path: string) => {
 			let doc = this.docs.get(physical(path));
+			// Only a place for new wording: the version its repository has lacks the file, and the disk has it.
+			if (doc?.write === "commit" && !doc.repo!.files.has(slashes(relative(doc.repo!.root, doc.key))) && realDisk.kind(path) === "file") doc = undefined;
 			const place = checkoutOf(dirname(physical(path)), realDisk);
 			if (!doc && place.kind !== "none" && this.options.target === "next") {
 				// Git runs only in trusted repositories; a source in any other is a plain file.

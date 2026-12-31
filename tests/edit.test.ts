@@ -271,6 +271,18 @@ test("an edit that is open while the base renames the file goes to the file pi p
 	assert.match(next(main, "CLAUDE.md"), /Deploy from main\.\n- Use two spaces for indentation\.\n$/);
 });
 
+test("an edit that is open stays open when the base renames the file and changes the same line", async (t) => {
+	const lines = Array.from({ length: 12 }, (_, i) => `- Statement ${i} of the project that stays as it is.\n`).join("");
+	const { h, main } = project(t, { "AGENTS.md": `# Web\n\n${lines}- Use tabs for indentation.\n` });
+	await edit(h, { ...tabs, level: "." }, replace);
+	git(main, "mv", "AGENTS.md", "CLAUDE.md");
+	save(main, { "CLAUDE.md": `# Web\n\n${lines}- Use tabs for indentation, always.\n` });
+	publish(main);
+	assert.deepEqual(entries(await look(h, { words: ["zzz"], level: "." })).map(({ file, text }) => [file, text.split("\n")[0]]), [["web/CLAUDE.md", "- Use two spaces for indentation."]]);
+	await edit(h, { words: ["release"], level: "." }, { text: "- Write release notes for users.", answer: () => "keep" });
+	assert.match(next(main, "CLAUDE.md"), /two spaces[^]*release notes/);
+});
+
 test("target branch works in another checkout when the level lies there", async (t) => {
 	const { main, wt, session } = project(t), h = session(main);
 	await edit(h, { ...tabs, level: wt, target: "branch" }, replace);

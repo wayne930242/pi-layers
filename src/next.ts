@@ -80,9 +80,14 @@ export function nextBranch(root: string, signal: AbortSignal): NextBranch {
 		return runGit(dir, signal, args, { ...call, env: { ...env, ...call.env } });
 	};
 	const merge = async (a: string, b: string) => {
-		const { code, out } = await apart(["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", a, b], { answers: [1] });
-		const [tree, ...conflicts] = out.split("\0").filter(Boolean);
-		return { tree: tree!, clean: code === 0, conflicts: [...new Set(conflicts)] };
+		const { code, out } = await apart(["merge-tree", "--write-tree", "-z", "--no-messages", a, b], { answers: [1] });
+		const [tree, ...stages] = out.split("\0").filter(Boolean), conflicts = new Map<string, string[]>();
+		// `<mode> <id> <stage>\t<path>`: the fork, `a` and `b`. After a rename only the ids lead to the text, since the path is new to one side.
+		for (const line of stages) {
+			const tab = line.indexOf("\t"), [, oid, stage] = line.slice(0, tab).split(" "), path = line.slice(tab + 1);
+			conflicts.set(path, Object.assign(conflicts.get(path) ?? [], { [Number(stage)]: oid! }));
+		}
+		return { tree: tree!, clean: code === 0, conflicts };
 	};
 	let identity: Promise<Record<string, string>> | undefined;
 	const who = () => (identity ??= (async () => {
@@ -104,6 +109,8 @@ export function nextBranch(root: string, signal: AbortSignal): NextBranch {
 		return (await apart(["write-tree"])).out.trim();
 	};
 	const text = async (commit: string, path: string) => (await runGit(root, signal, ["cat-file", "blob", `${commit}:${path}`], { answers: [128] })).out;
+
+	const blob = async (oid: string | undefined) => (oid ? (await runGit(root, signal, ["cat-file", "blob", oid], { answers: [128] })).out : "");
 
 	const tips = async (ref: string) => {
 		const remotes = (await here(["remote"])).split("\n"), name = ref.replace(/^refs\/remotes\//, "");
@@ -144,7 +151,7 @@ export function nextBranch(root: string, signal: AbortSignal): NextBranch {
 		}
 		if (fork === base) return { ...at, on: tip, state: "open" };
 		const merged = await merge(tip, base);
-		const conflicts = await Promise.all(merged.conflicts.map(async (path) => ({ path, fork: await text(fork, path), branch: await text(tip, path), base: await text(base, path) })));
+		const conflicts = await Promise.all([...merged.conflicts].map(async ([path, [, was, mine, theirs]]) => ({ path, fork: await blob(was), branch: await blob(mine), base: await blob(theirs) })));
 		let tree = merged.tree;
 		if (conflicts.length) {
 			const entries = await listing(base);

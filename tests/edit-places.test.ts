@@ -216,6 +216,42 @@ test("wording reworded and then taken back frees no removal either", async (t) =
 	assert.doesNotMatch(await seen(), /owed|wait/);
 });
 
+test("one of two statements taken back before they landed frees no removal", async (t) => {
+	const { h, root, a } = umbrella(t);
+	save(a, { "AGENTS.md": "- Merge by squash, with one approval.\n- Branch names start with the ticket.\n" });
+	publish(a);
+	await edit(h, { words: ["squash", "ticket"], level: root }, { text: "- Merge by squash, with one approval.\n- Branch names start with the ticket.", answer: () => "replace" });
+	await edit(h, { words: ["squash"], level: root }, { answer: (entry) => (entry.startsWith("umbrella/AGENTS") ? "remove" : "keep") });
+	save(root, { "AGENTS.md": next(root) }, "squash");
+	publish(root);
+	assert.doesNotMatch(await look(h, { words: ["zzz"], level: root }), /owed|wait/);
+});
+
+test("a rule taken back frees no removal while its file goes on with another", async (t) => {
+	const { h, root, ask, own, seen } = await movedUp(t), file = ".agents/rules/git.md";
+	await edit(h, ask, { answer: (entry) => (own(entry) ? "remove" : "keep") });
+	await edit(h, ask, { ...rule, file: "git", text: "- Merge by squash, with one approval.", answer: () => "replace" });
+	await edit(h, { words: ["zzz"], level: root }, { form: "rule", file: "git", text: "- Branch names start with a number." });
+	await edit(h, ask, { answer: (entry) => (entry.startsWith("umbrella/.agents") ? "remove" : "keep") });
+	save(root, { [file]: next(root, file) }, "squash");
+	publish(root);
+	assert.doesNotMatch(await seen(), /owed|wait/);
+});
+
+test("an umbrella without a base sends no wording to a submodule", async (t) => {
+	const { h, root, a } = umbrella(t, { ".pi/layer.json": '{"context":["apps/a/docs/house.md"]}' });
+	git(root, "update-ref", "-d", "refs/remotes/origin/HEAD");
+	await refused([root, a], () => edit(h, ask(root), { text: notes }), /cannot be changed/);
+});
+
+test("a user source that its repository's base does not have yet is read from the disk", async (t) => {
+	const { dir, agent, configure, session } = workspace(t), dots = join(dir, "dots");
+	repository(dots, { "README.md": "x\n" });
+	save(dots, { "AGENTS.md": "- Answer in short sentences.\n" });
+	configure({ trusted: [dots], sources: { [join(agent, "AGENTS.md")]: [join(dots, "AGENTS.md")] } });
+	assert.equal(entries(await look(session(dots), { words: ["short sentences"], level: "user" })).length, 1);
+});
+
 test("removals owed are found by a session that names the repositories otherwise", async (t) => {
 	const { dir, agent, configure, session } = workspace(t), web = ["x", "y"].map((name) => join(dir, name, "web")), dots = join(dir, "dots");
 	for (const root of web) {
@@ -239,14 +275,35 @@ test("a level in a repository nobody trusts is neither read nor written", async 
 	for (const target of ["next", "branch"]) await assert.rejects(look(h, { words: ["squash"], level: foreign, target }), /no level[^]*foreign: not trusted, not searched$/);
 });
 
+test("a trusted plain folder inside a repository nobody trusts is still a level", async (t) => {
+	const { dir, configure, session } = workspace(t), home = join(dir, "home"), layer = join(home, "projects"), app = join(layer, "app"), squash = "- Merge by squash, with one approval.";
+	mkdirSync(layer, { recursive: true });
+	repository(app, { "AGENTS.md": "App.\n" });
+	put(join(home, ".gitignore"), "projects/\n");
+	repository(home, { dot: "x\n" });
+	put(join(layer, ".pi/layer.json"), "{}");
+	put(join(layer, "AGENTS.md"), `${squash}\n`);
+	configure({ trusted: [layer] });
+	const h = session(app);
+	assert.equal(entries(await look(h, { words: ["squash"], level: "." })).length, 1);
+	await refused([app], () => edit(h, { words: ["squash"], level: "." }, { text: squash, answer: () => "keep" }), /twice/);
+});
+
+test("new wording does not go through a link into another repository", async (t) => {
+	const { dir, session } = workspace(t), shared = join(dir, "shared"), web = join(dir, "web");
+	repository(shared, { "AGENTS.md": "- Shared statement.\n" });
+	mkdirSync(web);
+	symlinkSync("../shared/AGENTS.md", join(web, "AGENTS.md"));
+	repository(web, {});
+	await refused([shared, web], () => edit(session(web), ask("."), { text: notes }), /leads out of its repository/);
+});
+
 const skill = { form: "skill", file: "x", text: "---\nname: x\ndescription: Does x.\n---\nDo x." };
 
 test("target branch writes neither into a submodule nor through a link out of the checkout", async (t) => {
 	const { root, a, b, session } = umbrella(t, { "AGENTS.md": "Umbrella intro line.\n", ".pi/layer.json": '{"skills":["apps/a/skills"],"context":["AGENTS.md","apps/a/docs/house.md"]}' }), h = session(root);
 	await refused([root, a, b], () => edit(h, { words: ["ticket"], level: ".", target: "branch" }, { text: "Name branches by ticket.", answer: (entry) => (entry.includes("house") ? "replace" : "keep") }), /is not in this checkout/);
-	await edit(h, { words: ["zzz"], level: ".", target: "branch" }, skill);
-	assert.equal(read(a, "status", "--porcelain"), "");
-	assert.equal(read(root, "status", "--porcelain", "-uall"), "?? .agents/skills/x/SKILL.md");
+	await refused([root, a, b], () => edit(h, { words: ["zzz"], level: ".", target: "branch" }, skill), /stands in a submodule/);
 	const other = project(t), shared = join(other.dir, "shared");
 	repository(shared, { "rules/one.md": "One.\n" });
 	mkdirSync(join(other.main, ".agents"));
@@ -259,10 +316,20 @@ test("target branch writes neither into a submodule nor through a link out of th
 
 test("new wording of an umbrella stays in it, whichever submodule files its layer lists first", async (t) => {
 	const { h, root, a } = umbrella(t, { "AGENTS.md": "Umbrella intro line.\n", ".pi/layer.json": '{"skills":["apps/a/skills"],"context":["apps/a/docs/house.md"]}' });
+	const layer = (config: object) => {
+		save(root, { ".pi/layer.json": JSON.stringify(config) });
+		publish(root);
+	};
+	// A session in another submodule loads only what the layer lists, so a place beside it would hide the wording from it.
+	await refused([root, a], () => edit(h, ask(root), { text: notes }), /stands in a submodule/);
+	await refused([root, a], () => edit(h, { words: ["zzz"], level: root }, skill), /stands in a submodule/);
+	layer({ rules: ["apps/a/rules"] });
+	await refused([root, a], () => edit(h, { words: ["zzz"], level: root }, { ...rule, file: "db" }), /stands in a submodule/);
+	layer({ skills: ["apps/a/skills", "skills"], context: ["apps/a/docs/house.md", "AGENTS.md"] });
 	await edit(h, ask(root), { text: notes });
 	assert.match(next(root), /release notes/);
 	await edit(h, { words: ["zzz"], level: root }, skill);
-	assert.match(next(root, ".agents/skills/x/SKILL.md"), /Does x/);
+	assert.match(next(root, "skills/x/SKILL.md"), /Does x/);
 	assert.equal(ref(a, NEXT), "");
 });
 

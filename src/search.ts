@@ -57,21 +57,23 @@ const named = (doc: Doc | undefined, path: string, id: string) => {
 	return at < 0 ? undefined : entriesOf(doc!.file, doc!.text)[at];
 };
 
-/** Whether a commit's wording has landed, itself or in a later commit of the branch that holds it or replaced it; undefined when a later one took it back. */
+/** Whether a commit's wording has landed, itself or in a later commit of the branch that holds it or replaced it; undefined when a later one took it, or a part of it, back. */
 async function hasLanded({ next, ref, tip }: Repo, commit: string): Promise<boolean | undefined> {
 	if (await next.landed(commit, tip!.base)) return true;
-	const added = async (at: string) => (await next.changed(at)).flatMap(({ before, after }) => {
-		const old = new Set(entriesOf("", before).map(({ text }) => text));
-		return entriesOf("", after).filter(({ text }) => !old.has(text)).map(({ text }) => text);
-	});
+	// The header of a rule is no wording: it stays when a statement below it goes.
+	const said = (text: string) => entriesOf("", text).map((entry) => entry.text).filter((entry) => !entry.startsWith("---\n"));
+	const change = async (at: string) => {
+		const files = await next.changed(at), before = new Set(files.flatMap((file) => said(file.before))), after = new Set(files.flatMap((file) => said(file.after)));
+		return { gone: (text: string) => before.has(text) && !after.has(text), added: [...after].filter((text) => !before.has(text)) };
+	};
 	const later = await next.after(commit, ref);
-	let wording = await added(commit);
+	let wording = (await change(commit)).added;
 	for (const at of later) {
-		const files = await next.changed(at), holds = (text: string) => entriesOf("", text).some((entry) => wording.includes(entry.text));
-		if (!files.some(({ before }) => holds(before)) || files.some(({ after }) => holds(after))) continue;
-		// It went. What came in its place, if anything, speaks for it from here on.
-		wording = await added(at);
-		if (!wording.length) return undefined;
+		const { gone, added } = await change(at);
+		if (!wording.some(gone)) continue;
+		// Some of it went. What came in its place, if anything, speaks for it from here on.
+		if (!added.length) return undefined;
+		wording = [...wording.filter((text) => !gone(text)), ...added];
 	}
 	for (const at of later) if (await next.landed(at, tip!.base)) return true;
 	return false;

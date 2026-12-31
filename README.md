@@ -114,6 +114,7 @@ With the target `branch`, the edit is written to the current checkout and left u
 To edit another checkout, such as a worktree you work in from outside, give a folder in it as the level.
 
 A file behind a link is edited where it stands, and a listed file in a submodule through that submodule's `agents/next`; the target `branch` does not change it.
+New wording stays in the repository of its level: where the level's only file or folder for it is in a submodule or behind a link into another repository, the edit is refused and names the way out.
 
 When a statement moves to another repository, the old copies stay until the new wording has landed.
 The commit lists them as `Removes:` trailers, and `look` shows them until they are gone.
