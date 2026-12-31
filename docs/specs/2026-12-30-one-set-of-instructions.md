@@ -41,20 +41,29 @@ Of two layers with the same logical root only the inner one loads. Today a workt
 
 | What | Source |
 | --- | --- |
-| pi's context file in each folder of the checkout | base, by folder, see below |
-| `rules` and `context` in `.pi/layer.json`, and the context files they name | base, unless the branch changed them |
-| Rule files | per file: base, unless the branch changed it |
+| pi's context file in each folder, layer context files, rule files, `rules` and `context` in `.pi/layer.json` | base, unless the branch changed them, see below |
 | `name`, `skills`, `prompts` and `mcpServers` in `.pi/layer.json` | disk; they point at files and programs of the checkout |
 | Files inside a submodule | disk; the base tree holds only a commit id for them |
 | Skills and prompts | disk in this version; their scripts run from their folder, and pi keeps the first skill of a name, which is the worktree's own |
 
-**Changed by the branch** means: the working tree differs from the merge base of `HEAD` and the base. Uncommitted, untracked and ignored files count. A version that occurs in the base's history of that path after the merge base does not count, so a change that was squash-merged and later improved on the base is read from the base. A branch that restores a version from before the merge base has changed the file. A file the base deleted is gone and one the base added is there. Line endings alone are no change, since Git may write CRLF to disk (`core.autocrlf`).
+**Three sides, compared by what loads.** pi-layers works out what a session would load from the merge base of `HEAD` and the base (the fork), from the base, and from the checkout: for each folder the file pi picks, each listed context file, each rule file, with the file its links lead to and the text. How a file came to load does not matter, be it a rename, a link or another list in `layer.json`, so none of these has to be recognised.
 
-**Changed here, moved there.** If the branch changed an instruction file that the base has moved, removed or replaced by a link, the whole repository is read from disk, and the notice and `/layers` name the file and say to update the branch. The same holds when a file is gone on both sides and the branch changed or added any instruction file, which may now hold its text. It also holds when a file the branch changed is not among those the base's read loaded, for instance because the base stopped listing its folder or pointed a link elsewhere: the branch's work on it must not vanish without a word. Which base file succeeds which branch file could only be guessed from their likeness, and a wrong guess loads two contradicting versions or loses a rule. Renames the branch has no part in need no guess. A rule the branch only deleted and the base renamed loads under its new name: the base still wants it, and the branch says so again by deleting that one.
+- What loads the same on the branch as on the fork is taken from the base, whatever the base made of it.
+- What the branch added, removed or changed wins. Uncommitted, untracked and ignored files count. Line endings alone are no change, since Git may write CRLF to disk (`core.autocrlf`).
+- A version that occurs in the base's history of that path after the fork has landed. It does not count, so a change that was squash-merged and later improved on the base is read from the base. A branch that restores a version from before the fork has changed the file.
+- The name and the text are decided apart. A file the branch wrote keeps its text under every name it loads by; a file the branch only links to or lists has the base's text.
+- `rules` and `context` are lists. Entries each side added or removed since the fork are both applied. A change to another field of `layer.json` does not touch them.
 
-**Context files go by folder.** pi loads the first of `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md` and `CLAUDE.MD` in a folder. If the branch changed any of them, or an override file lies there, the folder is read from disk. Otherwise pi's first match in the base tree counts: its entry is replaced, inserted in folder order, or removed. An entry from the main checkout of the same repository is removed. Nothing is inserted when pi's context files are switched off.
+**Changed here, moved there.** The whole repository is read from disk, and the notice and `/layers` name the file and say to update the branch, when
 
-**Links** in the base tree (mode 120000) are followed inside that tree, for files and folders. A link that leaves the tree is read from disk.
+- the branch changed something that the base moved, removed, replaced by a link, or stopped listing; or
+- something of the fork is gone on both sides and the branch wrote any instruction, which may now hold its text.
+
+Which file of the base succeeds which file of the branch could only be guessed from their likeness, and a wrong guess loads two contradicting versions or loses one. Renames the branch has no part in need no guess. A rule the branch only deleted and the base renamed loads under its new name: the base still wants it, and the branch says so again by deleting that one.
+
+**Context files go by folder.** pi loads the first of `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md` and `CLAUDE.MD` in a folder. Each side makes its own pick, and the picks are compared: an override file the branch added wins the folder. pi's entry is replaced, inserted in folder order, or removed. An entry from the main checkout of the same repository is removed. Nothing is inserted when pi's context files are switched off.
+
+**Links** in the base tree (mode 120000) are followed inside that tree, for files and folders. A link that leaves the tree is read from disk; where its target is missing, the checkout's own file stands in.
 
 ### How it reaches the session
 
@@ -67,7 +76,7 @@ The base commits are resolved at session start and again after a compaction, and
 
 ### Cost
 
-Each repository on the way up needs a few `git` calls: resolve the refs, list the changes for these paths, read the blobs through one `git cat-file --batch`. Single calls measured 0.03 to 0.09 s on a loaded Mac. Repositories run in parallel, in the background from session start, and are awaited before the first prompt for one second at most. On a timeout or an error the session uses the disk's files, shows one warning, and stays that way until the next compaction.
+Each repository on the way up needs a few `git` calls: resolve the refs, list the fork and the changes for these paths, read the blobs through one `git cat-file --batch`. Single calls measured 0.03 to 0.09 s on a loaded Mac. Repositories run in parallel, in the background from session start, and are awaited before the first prompt for one second at most. On a timeout or an error the session uses the disk's files, shows one warning, and stays that way until the next compaction.
 
 `git` runs only in trusted projects and layers, with `core.fsmonitor=false`, `--no-ext-diff` and `--no-textconv`, because a repository's own configuration can name programs to start.
 

@@ -1,9 +1,10 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readlinkSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { physical, realDisk, under } from "./disk.ts";
+import { markdownFiles } from "./rules.ts";
 
 const run = promisify(execFile);
 // Only inspect objects (never checkout, smudge or convert). Disable configured
@@ -17,7 +18,7 @@ function gitOptions(cwd: string, signal: AbortSignal) {
 }
 const diffFlags = ["--no-ext-diff", "--no-textconv", "--no-abbrev", "--no-renames", "--raw", "-z"];
 
-const unix = (text: string) => text.replaceAll("\r\n", "\n");
+export const unix = (text: string) => text.replaceAll("\r\n", "\n");
 
 interface Entry {
 	mode: string;
@@ -28,14 +29,7 @@ interface Change {
 	after?: Entry;
 }
 
-function diskEntry(path: string) {
-	try {
-		return lstatSync(path, { throwIfNoEntry: false });
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") throw error;
-		return undefined;
-	}
-}
+const LINK = "120000", SUBMODULE = "160000";
 
 /** Parse NUL-delimited raw records, never Git's quoted display paths. */
 function* changes(raw: string): Generator<[string, Change]> {
@@ -89,34 +83,59 @@ export interface Instruction {
 	version?: string;
 }
 
-export interface BaseTree {
+/** One file as a session would load it: the name it loads under, the file its links lead to, and its content as Git ids. */
+export interface Loaded {
+	path: string;
+	key: string;
+	/** More than one for a text with CRLF, which Git may have written for a blob with LF (core.autocrlf). */
+	ids: string[];
+	/** Only for a file on disk; a blob is read when it is needed. */
+	text?: string;
+}
+
+/** The files of the fork, of the base, or of the checkout, links followed. */
+export interface View {
+	file(path: string): Promise<Loaded | undefined>;
+	/** Every Markdown file below a rule folder, in load order. */
+	markdown(dir: string): Promise<Loaded[]>;
+}
+
+export interface Trees {
 	sha: string;
+	fork: View;
+	base: View;
+	disk: View;
 	include(paths: string[]): Promise<void>;
-	read(path: string): Promise<Instruction | undefined>;
-	changed(path: string): Promise<boolean>;
-	markdown(dir: string): Promise<Map<string, Instruction>>;
-	/** Asked after the reads, with every path they loaded: a file the branch changed and the base moved, removed or stopped loading. Which text succeeds it is a guess, so none is made. */
-	conflict(files: string[], dirs: string[], loaded: Set<string>): Promise<string | undefined>;
+	text(file: Loaded): Promise<string>;
+	/** What Git has for a file of this repository, without following links. */
+	at(side: "fork" | "base", path: string): Entry | undefined;
+	/** The ids a path had in the base after the fork; "" stands for its absence. */
+	history(path: string): Promise<ReadonlySet<string>>;
+	/** Files the base added after the fork and has no more, which a commit of this branch touched as well. */
+	dropped(): Promise<string[]>;
 	close(): void;
 }
 
-/** A read-only union of the fetched tree and disk. Only paths used by the session are opened. */
-export async function openTree(root: string, ref: string, signal: AbortSignal): Promise<BaseTree | string> {
+export const isLink = (entry: Entry | undefined) => entry?.mode === LINK;
+
+/** The fetched base, the commit this branch left it at, and the checkout. Only paths used by the session are opened. */
+export async function openTrees(root: string, ref: string, signal: AbortSignal): Promise<Trees | string> {
 	const options = gitOptions(root, signal);
 	const git = async (...args: string[]) => (await run("git", [...flags, ...args], { ...options, maxBuffer: 64 * 1024 * 1024 })).stdout;
-	const sha = (await git("rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`).catch((error) => {
+	const orNothing = (error: { code?: unknown }) => {
 		if (error.code === 1) return "";
 		throw error;
-	})).trim();
+	};
+	const sha = (await git("rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`).catch(orNothing)).trim();
 	if (!sha) return "ref unavailable";
-	const fork = (await git("merge-base", "HEAD", sha).catch((error) => {
-		if (error.code === 1) return "";
-		throw error;
-	})).trim();
-	if (!fork) return "no merge base";
+	const forkSha = (await git("merge-base", "HEAD", sha).catch(orNothing)).trim();
+	if (!forkSha) return "no merge base";
 	const rel = (path: string) => relative(root, path).split(sep).join("/");
-	const original = new Map<string, Entry>(), delta = new Map<string, Change>();
-	const added = new Map<string, Set<string>>(), indexed = new Set<string>();
+	const original = new Map<string, Entry>(), current = new Map<string, Entry>(), indexed = new Set<string>();
+	let blobs: ReturnType<typeof blobReader> | undefined;
+	const blob = (oid: string) => (blobs ??= blobReader(options)).read(oid);
+	const id = (body: string) => createHash(sha.length === 64 ? "sha256" : "sha1").update(`blob ${Buffer.byteLength(body)}\0`).update(body).digest("hex");
+
 	// Start with just instruction paths. A new layer config or link can extend the
 	// index, without walking the repository's source tree on every startup.
 	async function include(paths: string[]) {
@@ -124,167 +143,131 @@ export async function openTree(root: string, ref: string, signal: AbortSignal): 
 		if (!extra.length) return;
 		const specs = extra.map((path) => rel(path) || ".");
 		const [listing, raw] = await Promise.all([
-			git("ls-tree", "-rz", fork, "--", ...specs),
-			fork === sha ? "" : git("diff-tree", ...diffFlags, "--no-commit-id", "-r", fork, sha, "--", ...specs),
+			git("ls-tree", "-rz", forkSha, "--", ...specs),
+			forkSha === sha ? "" : git("diff-tree", ...diffFlags, "--no-commit-id", "-r", forkSha, sha, "--", ...specs),
 		]);
 		for (const path of extra) indexed.add(path);
 		for (const line of listing.split("\0")) {
 			if (!line) continue;
 			const tab = line.indexOf("\t"), [mode, , oid] = line.slice(0, tab).split(" ");
-			original.set(line.slice(tab + 1), { mode: mode!, oid: oid! });
+			const name = line.slice(tab + 1), entry = { mode: mode!, oid: oid! };
+			original.set(name, entry);
+			current.set(name, entry);
 		}
-		for (const [path, change] of changes(raw)) {
-			delta.set(path, change);
-			if (!change.after) continue;
-			let dir = root;
-			for (const part of path.split("/")) {
-				if (!added.has(dir)) added.set(dir, new Set());
-				added.get(dir)!.add(part);
-				dir = join(dir, part);
-			}
+		for (const [name, { after }] of changes(raw)) {
+			if (after) current.set(name, after);
+			else current.delete(name);
 		}
-	}
-	const current = (name: string) => delta.has(name) ? delta.get(name)!.after : original.get(name);
-	let blobs: ReturnType<typeof blobReader> | undefined;
-	const blob = (oid: string) => (blobs ??= blobReader(options)).read(oid);
-	const decisions = new Map<string, boolean>();
-	const history = new Map<string, Set<string>>();
-	let scanned = 0;
-	async function scanHistory() {
-		if (scanned < indexed.size) {
-			const paths = [...indexed].slice(scanned).map((path) => rel(path) || ".");
-			scanned = indexed.size;
-			const versions = await git("log", ...diffFlags, "--format=", "--reverse", "--full-history", "-m", `${fork}..${sha}`, "--", ...paths);
-			for (const [path, { after }] of changes(versions)) {
-				if (!history.has(path)) history.set(path, new Set());
-				history.get(path)!.add(after ? `${after.mode}:${after.oid}` : "");
-			}
-		}
-	}
-	async function changed(path: string): Promise<boolean> {
-		const name = rel(path);
-		if (decisions.has(name)) return decisions.get(name)!;
-		const stat = diskEntry(path);
-		// On a case-insensitive volume AGENTS.MD can alias AGENTS.md. Only
-		// the spelling on disk counts as an untracked file.
-		if (stat && !original.has(name) && !readdirSync(dirname(path)).includes(basename(path))) return false;
-		const text = stat?.isSymbolicLink() ? readlinkSync(path) : realDisk.read(path);
-		const hash = (body: string) => createHash(sha.length === 64 ? "sha256" : "sha1").update(`blob ${Buffer.byteLength(body)}\0`).update(body).digest("hex");
-		const mode = stat?.isSymbolicLink() ? "120000" : stat && (stat.mode & 0o111) ? "100755" : "100644";
-		const entry = original.get(name);
-		// Git may write CRLF to disk for a blob with LF (core.autocrlf): line endings alone are no change.
-		const versions = text === undefined ? [""] : [text, ...(text.includes("\r\n") ? [unix(text)] : [])].map((body) => `${mode}:${hash(body)}`);
-		let own = !versions.includes(entry ? `${entry.mode}:${entry.oid}` : "");
-		// Only versions introduced after the fork count. A deletion is a version too.
-		if (own && fork !== sha) {
-			await scanHistory();
-			own = !versions.some((version) => history.get(name)?.has(version));
-		}
-		decisions.set(name, own);
-		return own;
+		forkView.reset();
+		baseView.reset();
 	}
 
-	// Resolve one component at a time: a gitlink or a link leaving this repository
-	// switches to the checkout, never to a tree in some other repository.
-	async function locate(path: string, depth = 0, request = path): Promise<{ path: string; disk: boolean } | undefined> {
-		if (depth > 32) return undefined;
-		const parts = relative(root, path).split(sep);
-		let here = root;
-		for (const [index, part] of parts.entries()) {
-			here = join(here, part);
-			const name = rel(here), entry = current(name);
-			if (entry?.mode === "160000" || original.get(name)?.mode === "160000") return { path, disk: true };
-			const last = index === parts.length - 1;
-			if (!last && entry?.mode !== "120000" && !diskEntry(here)?.isSymbolicLink()) continue;
-			if (await changed(here)) return { path, disk: true };
-			if (entry?.mode === "120000") {
-				const link = await blob(entry.oid);
-				const target = resolve(dirname(here), link, ...parts.slice(index + 1));
-				if (isAbsolute(link) || !under(target, root)) return { path: request, disk: true };
-				await include([join(root, relative(root, target).split(sep)[0]!)]);
-				return locate(target, depth + 1, request);
-			}
-		}
-		return { path, disk: false };
+	function fromDisk(path: string, file = path): Loaded | undefined {
+		const text = realDisk.read(file);
+		if (text === undefined) return undefined;
+		return { path, key: physical(file), text, ids: [...new Set([text, unix(text)])].map(id) };
 	}
-	async function read(path: string): Promise<Instruction | undefined> {
-		const found = await locate(path);
-		if (!found) return;
-		const key = found.path, name = rel(key), entry = current(name);
-		const text = found.disk ? realDisk.read(key) : entry ? await blob(entry.oid) : undefined;
-		if (text === undefined) return;
-		if (found.disk) return { text, key: physical(key), base: false };
-		const disk = realDisk.read(path);
-		const version = disk === undefined || unix(text) !== unix(disk) ? `Version of ${ref} at ${sha.slice(0, 7)}; the copy on disk differs.\n` : undefined;
-		return { text, key, base: true, version };
-	}
-	async function markdown(dir: string) {
-		const files = new Map<string, Instruction>(), seen = new Set<string>();
-		async function walk(folder: string) {
-			const found = await locate(folder);
-			if (!found) return;
-			const key = found.disk ? physical(found.path) : found.path;
-			if (seen.has(key)) return;
-			seen.add(key);
-			const names = new Set(found.disk ? [] : added.get(found.path));
-			if (realDisk.kind(found.path) === "dir") for (const name of readdirSync(found.path)) names.add(name);
-			for (const name of [...names].sort((a, b) => a.localeCompare(b, "en"))) {
-				const path = join(folder, name), child = await locate(path);
-				if (!child) continue;
-				const asFile = !child.disk && current(rel(child.path));
-				if (!asFile && (added.has(child.path) || realDisk.kind(child.path) === "dir")) await walk(path);
-				else if (name.endsWith(".md")) {
-					const file = await read(path);
-					if (file) files.set(path, file);
+
+	function treeView(entries: Map<string, Entry>): View & { reset(): void } {
+		let folders: Map<string, Set<string>> | undefined;
+		function children(name: string) {
+			if (!folders) {
+				folders = new Map();
+				for (const file of entries.keys()) {
+					const parts = file.split("/");
+					for (let i = 0; i < parts.length; i++) {
+						const parent = parts.slice(0, i).join("/");
+						if (!folders.has(parent)) folders.set(parent, new Set());
+						folders.get(parent)!.add(parts[i]!);
+					}
 				}
 			}
+			return folders.get(name);
 		}
-		await walk(dir);
-		return files;
+		// Resolve one component at a time. A submodule and a link leaving this
+		// repository lead to the disk, never to a tree in some other repository.
+		async function locate(path: string, depth = 0): Promise<{ path: string; entry?: Entry; disk?: boolean } | undefined> {
+			if (depth > 32) return undefined;
+			const parts = relative(root, path).split(sep).filter(Boolean);
+			let here = root;
+			for (const [index, part] of parts.entries()) {
+				here = join(here, part);
+				const entry = entries.get(rel(here));
+				if (entry?.mode === SUBMODULE) return existsSync(join(here, ".git")) ? { path, disk: true } : undefined;
+				if (isLink(entry)) {
+					const link = await blob(entry!.oid), target = resolve(dirname(here), link, ...parts.slice(index + 1));
+					if (isAbsolute(link) || !under(target, root)) return { path: target, disk: true };
+					await include([join(root, relative(root, target).split(sep)[0]!)]);
+					return locate(target, depth + 1);
+				}
+				if (entry) return index === parts.length - 1 ? { path, entry } : undefined;
+			}
+			return children(rel(path)) ? { path } : undefined;
+		}
+		return {
+			reset: () => { folders = undefined; },
+			async file(path) {
+				const found = await locate(path);
+				if (found?.entry) return { path, key: found.path, ids: [found.entry.oid] };
+				// A link out of the repository can be broken here: the checkout's own file then stands in.
+				return found?.disk ? fromDisk(path, found.path) ?? fromDisk(path) : undefined;
+			},
+			async markdown(dir) {
+				const files: Loaded[] = [], seen = new Set<string>();
+				async function walk(folder: string) {
+					const found = await locate(folder);
+					if (!found || found.entry || seen.has(found.path)) return;
+					seen.add(found.path);
+					if (found.disk) {
+						for (const file of markdownFiles(found.path)) files.push(fromDisk(join(folder, relative(found.path, file)), file)!);
+						return;
+					}
+					for (const name of [...children(rel(found.path)) ?? []].sort((a, b) => a.localeCompare(b, "en"))) {
+						const path = join(folder, name), child = await locate(join(found.path, name));
+						if (child?.entry && name.endsWith(".md")) files.push({ path, key: child.path, ids: [child.entry.oid] });
+						else if (child?.disk && realDisk.kind(child.path) === "file") files.push(...(name.endsWith(".md") ? [fromDisk(path, child.path)!] : []));
+						else await walk(path);
+					}
+				}
+				await walk(dir);
+				return files.filter(Boolean);
+			},
+		};
 	}
-	/** What the checkout itself loads of these: each file by its own name and by the one its links lead to, and every folder they lie in. */
-	function onDisk(files: string[], dirs: string[]) {
-		const found = new Set<string>(), folders = new Set(dirs), seen = new Set<string>();
-		function visit(path: string) {
-			const real = physical(path), kind = realDisk.kind(real);
-			if (!under(real, root)) return;
-			if (kind === "file") for (const name of [path, real]) found.add(name);
-			if (kind !== "dir" || seen.has(real)) return;
-			seen.add(real);
-			folders.add(real);
-			for (const name of readdirSync(real)) if (name.endsWith(".md") || realDisk.kind(join(real, name)) === "dir") visit(join(real, name));
+	const forkView = treeView(original), baseView = treeView(current);
+	const disk: View = {
+		file: async (path) => fromDisk(path),
+		markdown: async (dir) => markdownFiles(dir).flatMap((path) => fromDisk(path) ?? []),
+	};
+
+	const past = new Map<string, Set<string>>();
+	let scanned = 0;
+	async function scan() {
+		if (scanned === indexed.size || forkSha === sha) return;
+		const paths = [...indexed].slice(scanned).map((path) => rel(path) || ".");
+		scanned = indexed.size;
+		const versions = await git("log", ...diffFlags, "--format=", "--reverse", "--full-history", "-m", `${forkSha}..${sha}`, "--", ...paths);
+		for (const [name, { after }] of changes(versions)) {
+			if (!past.has(name)) past.set(name, new Set());
+			past.get(name)!.add(after?.oid ?? "");
 		}
-		for (const path of [...files, ...dirs]) visit(path);
-		return { found, folders };
 	}
-	const inSubmodule = (name: string) => name.split("/").some((_, i, parts) => [original.get(parts.slice(0, i).join("/")), current(parts.slice(0, i).join("/"))].some((entry) => entry?.mode === "160000"));
-	async function conflict(files: string[], dirs: string[], loaded: Set<string>) {
-		const { found, folders } = onDisk(files, dirs);
-		await include([...found].map((path) => join(root, rel(path).split("/")[0]!)));
-		const own: string[] = [];
-		for (const path of found) if (!inSubmodule(rel(path)) && await changed(path)) own.push(path);
-		if (!own.length) return undefined;
-		if (fork !== sha) await scanHistory();
-		// A linked rule folder is listed under its own name, its files under the target's.
-		for (const dir of dirs) {
-			const target = await locate(dir);
-			if (target) folders.add(target.path);
-		}
-		const listed = new Set([...files, ...found]);
-		const counts = (path: string) => listed.has(path) || (path.endsWith(".md") && [...folders].some((dir) => under(path, dir)));
-		const isLink = (entry: Entry | undefined) => entry?.mode === "120000";
-		let touched: Set<string> | undefined, gone: string | undefined;
-		const branchHad = async (name: string) => original.has(name) || (touched ??= new Set((await git("log", ...diffFlags.filter((flag) => flag !== "--raw"), "--name-only", "--format=", `${sha}..HEAD`, "--", ...[...indexed].map((path) => rel(path) || "."))).split("\0"))).has(name);
-		for (const name of new Set([...delta.keys(), ...history.keys()])) {
-			const path = join(root, name), entry = current(name), stat = diskEntry(path);
-			if ((entry && (!isLink(entry) || isLink(original.get(name)))) || !counts(path)) continue;
-			if (stat && !(isLink(entry) && stat.isSymbolicLink()) && await changed(path)) return `${name}, which the base moved or removed`;
-			// Gone here too: any file the branch changed may hold its text. One the base added and moved since the fork was never the branch's.
-			if (!stat && !gone && await branchHad(name)) gone = name;
-		}
-		if (gone) return `${gone}, which the base moved or removed`;
-		const lost = own.find((path) => !loaded.has(path));
-		return lost && `${rel(lost)}, which the base no longer loads`;
-	}
-	return { sha, include, read, changed, markdown, conflict, close: () => blobs?.close() };
+	return {
+		sha, fork: forkView, base: baseView, disk, include,
+		text: async (file) => file.text ?? blob(file.ids[0]!),
+		at: (side, path) => (side === "fork" ? original : current).get(rel(path)),
+		async history(path) {
+			await scan();
+			return past.get(rel(path)) ?? new Set();
+		},
+		async dropped() {
+			await scan();
+			const gone = [...past.keys()].filter((name) => name.endsWith(".md") && !original.has(name) && !current.has(name) && !existsSync(join(root, name)));
+			if (!gone.length) return [];
+			const own = await git("log", ...diffFlags.filter((flag) => flag !== "--raw"), "--name-only", "--format=", `${sha}..HEAD`, "--", ...gone);
+			const touched = new Set(own.split("\0"));
+			return gone.filter((name) => touched.has(name)).map((name) => join(root, name));
+		},
+		close: () => blobs?.close(),
+	};
 }

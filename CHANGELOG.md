@@ -23,6 +23,7 @@ Notable changes are recorded here in [Keep a Changelog][format] style.
 - Git reads ignore inherited repository variables, disable external helpers and no longer require the `--no-lazy-fetch` option.
 - `log.diffMerges` in a Git configuration no longer runs a merge driver during a base read.
 - When the branch changed an instruction file that the base moved, removed or no longer loads, the repository stays on disk with a notice. Its text no longer loads beside the base's copy under another name.
+- Renames, links and changed lists are judged by what a session loads from each side, so an untouched branch follows them and a changed one keeps its text or says why. A change to another field of `layer.json` no longer hides the base's `rules` and `context`.
 - CRLF line endings written by `core.autocrlf` no longer count as a change of the branch.
 - A failed Git read names its repository and reason and leaves the others their base. `/layers` mentions a skipped base only in linked worktrees.
 

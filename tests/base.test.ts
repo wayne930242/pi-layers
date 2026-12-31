@@ -746,6 +746,62 @@ for (const [what, start, base, branch, name, unlisted] of splits) test(`C4 the b
 	assert.match(h.notices.map((n) => n.message).join("\n"), new RegExp(`this branch changed ${name.replaceAll(".", "\\.")}, which the base ${unlisted ? "no longer loads" : "moved or removed"} .*; using disk`));
 });
 
+const remove = (name: string): Edit => (_, __, root) => rmSync(join(root, name), { recursive: true, force: true });
+/** A link with this exact target. */
+const to = (target: string, name: string): Edit => (_, __, root) => { rmSync(join(root, name), { recursive: true, force: true }); mkdirSync(dirname(join(root, name)), { recursive: true }); symlinkSync(target, join(root, name)); };
+const outside: Edit = (_, __, root) => put(join(dirname(root), "outside.md"), "BRANCH");
+const away = (name: string) => both(outside, to("../../../outside.md", name));
+const config = (value: object) => write(layer, JSON.stringify(value));
+const nested: Edit = (_, __, root) => { put(join(root, "shared/z.txt"), "z"); git(join(root, "shared"), "init", "-q"); commit(join(root, "shared")); };
+const linkedFolder = both(write("docs/r1/x.md", "SHARED"), to("../docs/r1", ".agents/rules"));
+const guide = both(write("docs/a.md", "SHARED"), to("docs", "guide"), config({ context: ["AGENTS.md", "guide/a.md"] }));
+const nothing: Edit = () => undefined;
+/** What both start from, what each side does, every text that loads, and what the notice says of which file. */
+const outcomes: [string, Edit, Edit, Edit, string, string?][] = [
+	["a rule's link the base made a file, its target kept", linked("docs/a.md", rules + "a.md"), both(remove(rules + "a.md"), write(rules + "a.md", "BASE")), write("docs/a.md", "BRANCH"), "BRANCH old", "docs/a.md, which the base no longer loads"],
+	["a layer's linked context file the base made a file, its target kept", both(write("docs/a.md", "SHARED"), to("docs/a.md", "note.md"), config({ context: ["note.md"] })), both(remove("note.md"), write("note.md", "BASE")), write("docs/a.md", "BRANCH"), "BRANCH old", "docs/a.md, which the base no longer loads"],
+	["a rule added where the base links the folder elsewhere", both(write(rules + "a.md", "SHARED-a"), write("policy/a.md", "BASE-a"), write("policy/n.md", "BASE-n")), both(remove(".agents/rules"), to("../policy", ".agents/rules")), write(rules + "n.md", "BRANCH-n"), "BASE-a BRANCH-n old"],
+	["a listed sibling the base no longer lists", both(write("CLAUDE.md", "SHARED"), config({ context: ["AGENTS.md", "CLAUDE.md"] })), config({ context: ["AGENTS.md"] }), write("CLAUDE.md", "BRANCH"), "BRANCH old", "CLAUDE.md, which the base no longer loads"],
+	["a rule the branch linked out of the repository", write(rules + "a.md", "SHARED"), move(rules + "a.md", rules + "b.md", "BASE"), away(rules + "a.md"), "BRANCH old", rules + "a.md, which the base moved or removed"],
+	["a rule the branch replaced by a link out of the repository", write(rules + "a.md", "SHARED"), move(rules + "a.md", rules + "b.md", "BASE"), both(remove(rules + "a.md"), away(rules + "c.md")), "BRANCH old", rules + "a.md, which the base moved or removed"],
+	["a rule both moved, both leaving a link", write(rules + "a.md", "SHARED"), both(move(rules + "a.md", rules + "b.md", "BASE"), to("b.md", rules + "a.md")), both(move(rules + "a.md", rules + "c.md", "BRANCH"), to("c.md", rules + "a.md")), "BRANCH old", rules + "a.md, which the base moved or removed"],
+	["a context file both moved to a rule, both leaving a link", both(write("note.md", "SHARED"), config({ context: ["note.md"] })), both(move("note.md", rules + "b.md", "BASE"), to(".agents/rules/b.md", "note.md")), both(move("note.md", rules + "c.md", "BRANCH"), to(".agents/rules/c.md", "note.md")), "BRANCH old", "note.md, which the base moved or removed"],
+	["a linked rule folder both pointed elsewhere", linkedFolder, both(remove(".agents/rules"), to("docs/r1", "policy"), write("docs/r1/x.md", "BASE"), config({ rules: ["policy"] })), both(write("docs/r2/x.md", "BRANCH"), to("../docs/r2", ".agents/rules")), "BRANCH old", "docs/r1/x.md, which the base no longer loads"],
+	["a rule moved away from where the base puts a submodule", both(write("shared/a.md", "SHARED"), config({ rules: ["shared"] })), both(move("shared/a.md", rules + "b.md", "BASE"), nested), write("shared/a.md", "BRANCH"), "BRANCH old", "shared/a.md, which the base moved or removed"],
+	["a linked rule folder the base made a real one", linkedFolder, both(remove(".agents/rules"), move("docs/r1/x.md", rules + "x.md", "BASE")), nothing, "BASE old"],
+	["the same, the old folder kept", linkedFolder, both(remove(".agents/rules"), write(rules + "x.md", "BASE")), nothing, "BASE old"],
+	["a context file in a linked folder the base no longer lists", guide, both(config({ context: ["AGENTS.md"] }), write(agents, "BASE")), nothing, "BASE"],
+	["a linked layer.json whose target the branch changed", both(write("conf/layer.json", '{"rules":["policy"]}'), to("../conf/layer.json", layer), write("policy/k.md", "SHARED"), write("skills/s", "")), write("policy/k.md", "BASE"), write("conf/layer.json", '{"rules":["policy"],"skills":["skills"]}'), "BASE old"],
+	["a linked rule added in a linked rule folder", both(write("shared/k.md", "SHARED"), write("docs/n.md", "SHARED-n"), to("../shared", ".agents/rules")), write("shared/k.md", "BASE"), to("../docs/n.md", "shared/n.md"), "BASE SHARED-n old"],
+	["an unrelated rule both deleted", both(guide, write(rules + "z.md", "zed"), write(rules + "k.md", "SHARED-k")), both(remove(rules + "z.md"), write(rules + "k.md", "BASE-k")), remove(rules + "z.md"), "BASE-k SHARED old"],
+	["another field of layer.json, the base moved the folder", both(policy, write("skills/s", "")), moveFolder, config({ rules: ["policy/a"], skills: ["skills"] }), "BASE old"],
+	["another field of layer.json, the base listed one more folder", both(policy, write("skills/s", "")), both(write("policy/b/y.md", "BASE"), list("policy/a", "policy/b")), config({ rules: ["policy/a"], skills: ["skills"] }), "BASE SHARED old"],
+	["both listed one more folder", both(policy, write("policy/c/z.md", "SHARED-c")), both(write("policy/b/y.md", "BASE"), list("policy/a", "policy/b")), list("policy/a", "policy/c"), "BASE SHARED SHARED-c old"],
+	["a folder the branch no longer lists, the base listed one more", policy, both(write("policy/b/y.md", "BASE"), list("policy/a", "policy/b")), list(), "BASE old"],
+	["a file the base lists only now", write("policy/a/x.md", "SHARED"), list("policy/a"), write("policy/a/x.md", "BRANCH"), "BRANCH old"],
+	["a file the branch lists only now", write("policy/a/x.md", "SHARED"), write("policy/a/x.md", "BASE"), list("policy/a"), "BASE old"],
+	["a context file the branch made a link to one the base improved", both(write("note.md", "SHARED"), config({ context: ["AGENTS.md", "note.md"] })), write(agents, "BASE"), to(agents, "note.md"), "BASE"],
+	["rules below a linked parent folder", both(write(".claude/rules/a.md", "SHARED-a"), write(".claude/rules/k.md", "SHARED-k"), to(".claude", ".agents")), write(".claude/rules/k.md", "BASE-k"), write(".claude/rules/a.md", "BRANCH-a"), "BASE-k BRANCH-a old"],
+	["folder links in a circle", both(write(rules + "a.md", "SHARED-a"), write(rules + "k.md", "SHARED-k"), to("..", rules + "loop"), to("loop", rules + "me")), write(rules + "k.md", "BASE-k"), write(rules + "a.md", "BRANCH-a"), "BASE-k BRANCH-a old"],
+];
+for (const [what, start, base, branch, loads, notice] of outcomes) test(`C5 what loads: ${what}`, async (t) => {
+	const { dir, main, wt, session } = project(t);
+	editing(main, start);
+	commit(main);
+	git(main, "update-ref", "refs/heads/start", "HEAD");
+	git(wt, "reset", "-q", "--hard", "start");
+	editing(main, base);
+	commit(main);
+	git(main, "update-ref", "refs/remotes/origin/HEAD", "HEAD");
+	editing(wt, branch);
+	const h = session();
+	await h.start();
+	const { systemPrompt } = await h.prompt([file(wt)]);
+	const texts = systemPrompt.replaceAll(dir, "").match(/\b(BASE|BRANCH|SHARED)(-\w+)?|\bold\b|\bzed\b/g) ?? [];
+	assert.deepEqual([...new Set(texts)].sort(), loads.split(" ").sort());
+	assert.equal(h.notices.map((n) => n.message.match(/this branch changed (.*?) \(update/)?.[1] ?? n.message).join("\n"), notice ?? "");
+});
+
 test("C4-F002 the branch's own rule landed, then both renamed it", async (t) => {
 	const { main, wt, advance, session } = project(t);
 	for (const root of [main, wt]) put(join(root, rules, "n.md"), "SHARED");

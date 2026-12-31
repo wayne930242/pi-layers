@@ -1,9 +1,9 @@
-import { basename, dirname, join } from "node:path";
-import { openTree, type BaseTree, type Instruction } from "./base-tree.ts";
+import { basename, dirname, join, relative, sep } from "node:path";
+import { isLink, openTrees, unix, type Instruction, type Loaded, type Trees, type View } from "./base-tree.ts";
 import { checkoutOf, logicalOf } from "./checkout.ts";
 import { missingPaths, ruleSources, type ContextFile } from "./context.ts";
 import { ancestors, physical, realDisk, under } from "./disk.ts";
-import { DEFAULT_RULES, parseLayerConfig } from "./layer-config.ts";
+import { DEFAULT_RULES, parseLayerConfig, type LayerConfig, type PathField } from "./layer-config.ts";
 import { innerLayers, LAYER_FILE, layerCandidates, type Layer } from "./resolver.ts";
 import { loadRules } from "./rules.ts";
 import type { Snapshot } from "./snapshot.ts";
@@ -62,21 +62,69 @@ function repositories(s: Snapshot, appTrusted: boolean): Repository[] {
 	return [...repos.values()].filter((repo) => repo.folders.length || repo.candidates.length);
 }
 
-/** Only instruction fields come from Git, even when a new layer has no disk config at all. */
-async function instructionsFor(root: string, disk: Layer | undefined, tree: BaseTree, cwd: string): Promise<Layer | string | undefined> {
-	const file = await tree.read(join(root, LAYER_FILE));
-	if (!file && !disk) return;
-	const logicalRoot = disk?.logicalRoot ?? logicalOf(root, realDisk);
-	const parsed = parseLayerConfig(file?.text ?? '{"rules":[],"context":[]}', logicalRoot);
-	if ("error" in parsed) return `${join(root, LAYER_FILE)}: ${parsed.error}`;
-	const { rules, context, declared } = parsed.config;
-	const name = disk?.name ?? basename(logicalRoot);
-	const resources = disk?.config ?? { name, skills: [], prompts: [], mcpServers: {}, declared: [] };
-	const fields = [...resources.declared.filter((key) => key === "skills" || key === "prompts"), ...declared.filter((key) => key === "rules" || key === "context")];
-	return { root, logicalRoot, name, viaLogical: !under(cwd, root), config: { ...resources, rules, context, declared: fields } };
+/** The instruction fields of one version of a layer.json. Without the file nothing is listed. */
+interface Fields {
+	rules: string[];
+	context: string[];
+	declared: PathField[];
 }
 
-const scope = (layer: Layer) => [...layer.config.context, ...layer.config.rules].map((name) => join(layer.root, name.split("/")[0]!));
+const fieldsOf = (config: LayerConfig | undefined): Fields => config ?? { rules: [], context: [], declared: [] };
+
+/** What each side added to or removed from a list since the fork, applied to the base's. */
+function mergeLists(fork: Fields, base: Fields, disk: Fields, field: "rules" | "context") {
+	const same = (a: Fields, b: Fields) => a.declared.includes(field) === b.declared.includes(field) && a[field].join("\0") === b[field].join("\0");
+	if (same(disk, fork) || same(disk, base)) return base;
+	if (same(base, fork)) return disk;
+	const list = [...base[field].filter((name) => disk[field].includes(name) || !fork[field].includes(name)), ...disk[field].filter((name) => !fork[field].includes(name) && !base[field].includes(name))];
+	return { ...fieldsOf(undefined), [field]: list, declared: [field] } satisfies Fields;
+}
+
+const scope = (root: string, fields: Fields) => [...fields.context, ...fields.rules].map((name) => join(root, name.split("/")[0]!));
+const RULES = "rule ", CONTEXT = "context ", FOLDER = "folder ";
+
+/** Every file one side loads, by what it is loaded as. */
+interface Loads {
+	files: Map<string, Loaded>;
+	/** The names below each rule folder, in load order. */
+	dirs: Map<string, string[]>;
+}
+
+/** The default AGENTS.md of a layer must not undo pi's choice of an override or sibling. */
+const leftToPi = (repo: Repository, fields: Fields, path: string) => !fields.declared.includes("context") && repo.folders.includes(dirname(path));
+
+async function loadsOf(view: View, repo: Repository, layers: Map<string, Fields>): Promise<Loads> {
+	const files: Loads["files"] = new Map(), dirs: Loads["dirs"] = new Map();
+	for (const dir of repo.folders) {
+		for (const path of names.map((name) => join(dir, name))) {
+			const file = await view.file(path);
+			if (!file) continue;
+			files.set(FOLDER + dir, file);
+			break;
+		}
+	}
+	const wanted = new Set(repo.app ? DEFAULT_RULES.map((dir) => join(repo.root, dir)) : []);
+	for (const [root, fields] of layers) {
+		for (const path of fields.context.map((name) => join(root, name))) {
+			const file = leftToPi(repo, fields, path) ? undefined : await view.file(path);
+			if (file) files.set(CONTEXT + path, file);
+		}
+		for (const name of fields.rules) wanted.add(join(root, name));
+	}
+	for (const dir of wanted) {
+		const found = await view.markdown(dir);
+		for (const file of found) files.set(RULES + file.path, file);
+		dirs.set(dir, found.map((file) => file.path));
+	}
+	return { files, dirs };
+}
+
+const sameText = (a: Loaded, ids: Iterable<string>) => [...ids].some((id) => a.ids.includes(id));
+const sameFile = (a: Loaded | undefined, b: Loaded | undefined) => a && b ? a.key === b.key && sameText(a, b.ids) : a === b;
+const inOrder = (a: string, b: string) => {
+	const left = a.split(sep), right = b.split(sep), at = left.findIndex((part, i) => part !== right[i]);
+	return at < 0 ? -1 : (left[at] ?? "").localeCompare(right[at] ?? "", "en");
+};
 
 interface RepositoryRead extends Omit<Instructions, "status"> {
 	sha: string;
@@ -84,83 +132,142 @@ interface RepositoryRead extends Omit<Instructions, "status"> {
 	rules: Map<string, Map<string, Instruction>>;
 }
 
-/** What one repository's base gives, or why it gives nothing. */
+/**
+ * What one repository's base gives, or why it gives nothing.
+ *
+ * Three sides are compared by what a session would load from them: the fork, the base and the checkout. How a file came to load (a rename, a link, another list in layer.json) does not matter, so no
+ * such change has to be recognised. A side that differs from the fork has changed the file; the branch's change wins over the base's.
+ */
 async function readRepository(s: Snapshot, repo: Repository, ref: string, signal: AbortSignal): Promise<RepositoryRead | string> {
-	const tree = await openTree(repo.root, ref, signal);
-	if (typeof tree === "string") return tree;
-	const disk = new Map(s.resolution.layers.map((l) => [l.root, l]));
-	const out: RepositoryRead = { sha: tree.sha, folders: new Map(), context: new Map(), keys: new Map(), layers: new Map(), rules: new Map() };
-	function content(path: string, file: Instruction) {
-		out.keys.set(path, file.key);
-		return (file.version ?? "") + file.text;
-	}
+	const trees = await openTrees(repo.root, ref, signal);
+	if (typeof trees === "string") return trees;
+	const inDisk = new Map(s.resolution.layers.map((l) => [l.root, l]));
 	try {
-		const dirs = new Set(repo.app ? DEFAULT_RULES.map((dir) => join(repo.root, dir)) : []);
-		await tree.include([
+		await trees.include([
 			...repo.folders.flatMap((dir) => names.map((name) => join(dir, name))),
 			...repo.candidates.map((root) => join(root, ".pi")),
-			...s.trusted.filter((layer) => repo.candidates.includes(layer.root)).flatMap(scope),
+			...s.trusted.filter((layer) => repo.candidates.includes(layer.root)).flatMap((layer) => scope(layer.root, layer.config)),
 			...(repo.app ? [join(repo.root, ".agents")] : []),
 		]);
+		const lists = { fork: new Map<string, Fields>(), base: new Map<string, Fields>(), disk: new Map<string, Fields>(), merged: new Map<string, Fields>() };
 		for (const root of repo.candidates) {
-			const layer = await instructionsFor(root, disk.get(root), tree, s.resolution.location.physical);
-			if (typeof layer === "string") return layer;
-			if (layer) out.layers.set(root, layer);
+			const parsed = async (view: View) => {
+				const file = await view.file(join(root, LAYER_FILE));
+				return file && parseLayerConfig(await trees.text(file), root);
+			};
+			const base = await parsed(trees.base), fork = await parsed(trees.fork);
+			if (base && "error" in base) return `${join(root, LAYER_FILE)}: ${base.error}`;
+			const sides = [fieldsOf(fork && "config" in fork ? fork.config : undefined), fieldsOf(base?.config), fieldsOf(inDisk.get(root)?.config)] as const;
+			const rules = mergeLists(...sides, "rules"), context = mergeLists(...sides, "context");
+			[lists.fork, lists.base, lists.disk].forEach((side, i) => side.set(root, sides[i]!));
+			lists.merged.set(root, { rules: rules.rules, context: context.context, declared: [...rules.declared.filter((f) => f === "rules"), ...context.declared.filter((f) => f === "context")] });
 		}
-		await tree.include([...out.layers.values()].flatMap(scope));
-		// What this read loads, by its own names and by the files its links lead to.
-		const loaded = new Set<string>();
+		await trees.include([...lists.fork, ...lists.base].flatMap(([root, fields]) => scope(root, fields)));
+		const disk = await loadsOf(trees.disk, repo, lists.disk);
+		await trees.include([...disk.files.values()].filter((file) => under(file.key, repo.root)).map((file) => join(repo.root, relative(repo.root, file.key).split(sep)[0]!)));
+		const fork = await loadsOf(trees.fork, repo, lists.fork), base = await loadsOf(trees.base, repo, lists.base);
+
+		/** Whether the branch wrote this text, rather than the fork or a later commit of the base. */
+		const written = async (file: Loaded) => !sameText(file, [trees.at("fork", file.key)?.oid ?? ""]) && !sameText(file, await trees.history(file.key));
+		const own = new Map<string, Loaded | undefined>();
+		for (const slot of new Set([...fork.files.keys(), ...disk.files.keys()])) {
+			const f = fork.files.get(slot), b = base.files.get(slot), d = disk.files.get(slot);
+			if (sameFile(d, f) || sameFile(d, b)) continue;
+			// A change that landed is the base's by now, whatever became of it there.
+			if (!d && (await trees.history(f!.key)).has("")) continue;
+			if (d && b?.key === d.key && !(await written(d))) continue;
+			if (d && (!f || f.key === d.key) && sameText(d, await trees.history(d.key))) continue;
+			own.set(slot, d);
+		}
+		const conflict = await conflictOf(repo, trees, { fork, base, disk }, lists.merged, own);
+		if (conflict) return `this branch changed ${conflict} (update the branch to read the base)`;
+
+		const out: RepositoryRead = { sha: trees.sha, folders: new Map(), context: new Map(), keys: new Map(), layers: new Map(), rules: new Map() };
+		const chosen = async (slot: string): Promise<Instruction | undefined> => {
+			const file = own.has(slot) ? own.get(slot) : base.files.get(slot);
+			if (!file) return undefined;
+			// The name and the text are chosen apart: a file the branch wrote keeps its text under every name, and one it left alone has the base's.
+			const here = physical(file.key) === file.key ? await trees.disk.file(file.key) : undefined;
+			if (here && await written(here)) return { text: here.text!, key: file.key, base: false };
+			const there = file.text === undefined || !under(file.key, repo.root) ? file : await trees.base.file(file.key) ?? file;
+			const text = await trees.text(there);
+			if (there.text !== undefined) return { text, key: file.key, base: false };
+			const copy = realDisk.read(file.path);
+			const version = copy === undefined || unix(text) !== unix(copy) ? `Version of ${ref} at ${trees.sha.slice(0, 7)}; the copy on disk differs.\n` : undefined;
+			return { text, key: file.key, base: true, version };
+		};
+		const content = (path: string, file: Instruction) => {
+			out.keys.set(path, file.key);
+			return (file.version ?? "") + file.text;
+		};
 		for (const dir of repo.folders) {
-			const paths = names.map((name) => join(dir, name));
-			let onDisk = realDisk.kind(paths[0]!) === "file";
-			for (const path of paths) onDisk ||= await tree.changed(path);
-			out.folders.set(dir, undefined);
-			const pick = paths.find((path) => realDisk.kind(path) === "file");
-			for (const path of paths) {
-				loaded.add(path);
-				// pi loads one file of a folder, so nothing is lost with the others.
-				if (onDisk || !pick || physical(path) !== physical(pick)) loaded.add(physical(path));
-			}
-			for (const path of paths) {
-				const text = onDisk ? realDisk.read(path) : undefined;
-				const file = onDisk ? undefined : await tree.read(path);
-				if (text === undefined && !file) continue;
-				out.folders.set(dir, { path, content: file ? content(path, file) : text! });
-				break;
+			const slot = FOLDER + dir, file = await chosen(slot);
+			const path = (own.get(slot) ?? base.files.get(slot))?.path;
+			out.folders.set(dir, file && { path: path!, content: content(path!, file) });
+		}
+		for (const [root, fields] of lists.merged) {
+			const layer = inDisk.get(root);
+			if (!layer && !fields.rules.length && !fields.context.length) continue;
+			const logicalRoot = layer?.logicalRoot ?? logicalOf(root, realDisk), name = layer?.name ?? basename(logicalRoot);
+			// Skills, prompts and servers name files and programs of the checkout.
+			const resources = layer?.config ?? { name, skills: [], prompts: [], mcpServers: {}, declared: [] };
+			const declared = [...resources.declared.filter((key) => key === "skills" || key === "prompts"), ...fields.declared];
+			out.layers.set(root, { root, logicalRoot, name, viaLogical: !under(s.resolution.location.physical, root), config: { ...resources, ...fields, declared } });
+			for (const path of fields.context.map((name) => join(root, name))) {
+				const selected = out.folders.get(dirname(path)), file = await chosen(CONTEXT + path);
+				if (leftToPi(repo, fields, path)) out.context.set(path, selected?.path === path ? selected.content : undefined);
+				else out.context.set(path, file && content(path, file));
 			}
 		}
-		for (const { root, config } of out.layers.values()) {
-			for (const name of config.context) {
-				const path = join(root, name), dir = dirname(path);
-				if (!config.declared.includes("context") && repo.folders.includes(dir)) {
-					// The default AGENTS.md must not undo pi's choice of an override or sibling.
-					const selected = out.folders.get(dir);
-					out.context.set(path, selected?.path === path ? selected.content : undefined);
-					continue;
-				}
-				const file = await tree.read(path);
-				out.context.set(path, file && content(path, file));
+		for (const dir of ruleDirs(repo, lists.merged)) {
+			const files = new Map<string, Instruction>();
+			for (const path of [...new Set([...base.dirs.get(dir) ?? [], ...disk.dirs.get(dir) ?? []])].sort(inOrder)) {
+				const file = await chosen(RULES + path);
+				if (file) files.set(path, file);
 			}
-			for (const name of config.rules) dirs.add(join(root, name));
+			out.rules.set(dir, files);
 		}
-		for (const dir of dirs) out.rules.set(dir, await tree.markdown(dir));
-		// The branch's own file and the base's successor of it must not load together, and neither may be lost.
-		const local = repo.candidates.flatMap((root) => disk.get(root) ?? []);
-		const layers = [...local, ...out.layers.values()];
-		for (const root of repo.candidates) loaded.add(join(root, LAYER_FILE));
-		for (const path of out.context.keys()) loaded.add(path);
-		for (const key of out.keys.values()) loaded.add(physical(key));
-		for (const files of out.rules.values()) for (const [path, file] of files) loaded.add(path).add(physical(file.key));
-		const moved = await tree.conflict([
-			...repo.folders.flatMap((dir) => names.map((name) => join(dir, name))),
-			...repo.candidates.map((root) => join(root, LAYER_FILE)),
-			...layers.flatMap((layer) => layer.config.context.map((name) => join(layer.root, name))),
-		], [...dirs, ...local.flatMap((layer) => layer.config.rules.map((name) => join(layer.root, name)))], loaded);
-		if (moved) return `this branch changed ${moved} (update the branch to read the base)`;
 		return out;
 	} finally {
-		tree.close();
+		trees.close();
 	}
+}
+
+const ruleDirs = (repo: Repository, layers: Map<string, Fields>) => new Set([...(repo.app ? DEFAULT_RULES.map((dir) => join(repo.root, dir)) : []), ...[...layers].flatMap(([root, fields]) => fields.rules.map((name) => join(root, name)))]);
+
+/**
+ * A file the branch changed that the base moved, removed or stopped loading. Which file of the base succeeds it could only be guessed, and a wrong guess loads two versions or loses one, so the
+ * repository then stays on disk.
+ */
+async function conflictOf(repo: Repository, trees: Trees, { fork, base, disk }: Record<"fork" | "base" | "disk", Loads>, merged: Map<string, Fields>, own: Map<string, Loaded | undefined>): Promise<string | undefined> {
+	if (!own.size) return undefined;
+	const kept = (path: string) => {
+		const entry = trees.at("base", path);
+		return entry !== undefined && !isLink(entry);
+	};
+	const named = (path: string, unlisted = kept(path)) => `${relative(repo.root, path).split(sep).join("/")}, which the base ${unlisted ? "no longer loads" : "moved or removed"}`;
+	for (const [slot, d] of own) {
+		const f = fork.files.get(slot), b = base.files.get(slot);
+		// Another file of a folder may come first on either side. That alone moves nothing, as long as the one the fork loaded is still where it was.
+		const aside = slot.startsWith(FOLDER) && d && d.key !== f?.key && f && (kept(f.key) || realDisk.kind(f.key) === "file");
+		if (f && !aside && b?.key !== f.key && (!b || b.key !== d?.key)) return named(f.key);
+		if (!d) continue;
+		const before = trees.at("fork", d.key);
+		const known = before ? !isLink(before) : [...await trees.history(d.key)].some(Boolean);
+		if (known && !kept(d.key)) return named(d.key);
+	}
+	const added = [...own.values()].filter((file) => file !== undefined);
+	if (!added.length) return undefined;
+	// Gone on both sides: any file the branch wrote may hold its text now.
+	for (const [slot, f] of fork.files) if (!disk.files.has(slot) && !base.files.has(slot)) return named(f.key);
+	for (const path of await trees.dropped()) return named(path);
+	const dirs = ruleDirs(repo, merged);
+	const listed = new Set([
+		...[...merged].flatMap(([root, fields]) => fields.context.map((name) => CONTEXT + join(root, name))),
+		...[...dirs].flatMap((dir) => (disk.dirs.get(dir) ?? []).map((path) => RULES + path)),
+	]);
+	for (const [slot, d] of own) if (d && !slot.startsWith(FOLDER) && !listed.has(slot)) return named(d.key, true);
+	return undefined;
 }
 
 async function resolveBases(s: Snapshot, repos: Repository[], signal: AbortSignal): Promise<Snapshot> {

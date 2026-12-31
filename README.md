@@ -73,7 +73,8 @@ To use another ref, set `base` in `pi-layers.json` with the path of the main che
 ```
 
 Changes since the merge base win, including uncommitted and ignored files, unless that version already landed on the base.
-Pi’s context files are chosen by folder; an `AGENTS.override.md` keeps that folder on disk.
+Pi’s context files are chosen by folder; an `AGENTS.override.md` your branch adds wins that folder.
+If your branch changed an instruction that the base moved, removed or no longer loads, the whole repository stays on disk and a notice names the file; update the branch to read the base.
 `--no-context-files` prevents pi-layers from inserting missing native entries, not from updating or removing entries another extension supplied.
 Layer context still loads, including both `AGENTS.md` and `CLAUDE.md` if explicitly listed.
 With the SDK, pass the loader’s `noContextFiles` setting to `createLayersExtension` too: pi exposes only the resulting list, and an empty project looks the same as disabled discovery.
