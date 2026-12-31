@@ -226,6 +226,7 @@ Use `pi-layers:query` with `reply` for the current view, or without it to receiv
 Both the event and the query reply include `ruleDirs: string[]`.
 These are absolute paths in search order: trusted layers from outermost to innermost, then the checkout’s own `.agents/rules` if allowed.
 A listed folder need not exist yet.
+In a linked worktree the folders of the base version come first, then those that only the worktree’s own version lists.
 The event and query also include `rules: { path: string; text: string }[]`, with the original frontmatter.
 When the initial base read finishes, pi-layers emits the event again with the effective rules.
 After compaction the new rules take effect with the next prompt, so a continuation using the previous prompt still gets its matching rules.

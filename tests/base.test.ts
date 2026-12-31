@@ -249,6 +249,24 @@ test("SDK-disabled native discovery keeps layer context and disk scanners retain
 	assert.ok((h.query() as {ruleDirs: string[]}).ruleDirs.includes(join(wt, "legacy")));
 });
 
+test("every published rule lies in a published folder, also in one that only the base lists", async (t) => {
+	const { main, wt, advance, session } = project(t, { [layer]: '{"rules":["legacy"]}', "legacy/a.md": "old rule", "app/src/x.ts": "" });
+	put(join(main, layer), '{"rules":["modern",".pi/rules"]}');
+	put(join(main, "modern/b.md"), "new rule");
+	put(join(main, ".pi/rules/c.md"), "listed since");
+	put(join(main, "app", layer), '{"rules":["own"]}');
+	put(join(main, "app/own/d.md"), "of a new layer");
+	advance();
+	const h = session(join(wt, "app/src"));
+	await h.start();
+	await h.prompt([]);
+	const { rules: published, ruleDirs } = h.query() as { rules: { path: string }[]; ruleDirs: string[] };
+	assert.deepEqual(published.map(({ path }) => path), ["modern/b.md", ".pi/rules/c.md", "app/own/d.md"].map((path) => join(wt, path)));
+	for (const { path } of published) assert.ok(ruleDirs.some((dir) => path.startsWith(`${dir}/`)), path);
+	// Outermost first, then the folders that only the disk lists.
+	assert.deepEqual(ruleDirs, ["modern", ".pi/rules", "app/own", ".agents/rules", "legacy"].map((path) => join(wt, path)));
+});
+
 test("compaction switches rules only with the next prompt and rereads winning disk files", async (t) => {
 	const { main, wt, advance, session } = project(t);
 	advance();

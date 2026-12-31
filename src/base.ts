@@ -5,7 +5,7 @@ import { missingPaths, ruleSources, type ContextFile } from "./context.ts";
 import { ancestors, physical, realDisk, under } from "./disk.ts";
 import { DEFAULT_RULES, parseLayerConfig, type LayerConfig, type PathField } from "./layer-config.ts";
 import { innerLayers, LAYER_FILE, layerCandidates, type Layer } from "./resolver.ts";
-import { loadRules } from "./rules.ts";
+import { distinctDirs, loadRules } from "./rules.ts";
 import type { Snapshot } from "./snapshot.ts";
 import { isTrusted } from "./trust.ts";
 
@@ -332,8 +332,9 @@ async function resolveBases(s: Snapshot, repos: Repository[], signal: AbortSigna
 		const paths = missingPaths(layer, instructions.context, rules);
 		if (paths.length) missing.set(layer, paths);
 	}
-	// ruleDirs intentionally describes the disk for older stream-rule consumers.
-	return { ...s, resolution, trusted, missing, instructions, rules: loadRules(sources, rules) };
+	// Every rule below lies in one of these. The folders that only the disk lists stay for stream extensions that scan them.
+	const ruleDirs = distinctDirs([...sources.flatMap((source) => source.dirs), ...s.ruleDirs]);
+	return { ...s, resolution, trusted, missing, instructions, ruleDirs, rules: loadRules(sources, rules) };
 }
 
 /** Publish only whole generations. A late or failed read cannot modify the disk snapshot. */
