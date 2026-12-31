@@ -163,19 +163,16 @@ export async function apply(desk: Desk, query: Query, edit: Edit, means: Means):
 	if (!text && !dropped.length && !restored.length) throw new Refusal("nothing to do: no new text, and every entry is kept");
 	const wording = dropped.filter(({ id, open }) => open !== "added" && given.get(id)!.answer !== "remove");
 	if (!text && wording.length) throw new Refusal(`merge and replace need the new text: ${wording.map(({ id }) => id).join(", ")}`);
-	const place = text ? await placeOf(desk, chosen, edit, text, dropped) : undefined;
-	// Nothing takes the place of what is removed, so what stays elsewhere has to be in force already.
+	// Nothing takes the place of what is removed, so what stays elsewhere has to be in force already, whatever else this edit does.
 	for (const kept of found.matches) {
-		// An open edit is listed whatever the words are; one that holds none of them is about something else.
-		if (goes(kept) || !kept.doc.repo?.tip || (kept.open === "added" && !mentions(kept.text, query.words))) continue;
+		if (goes(kept) || !kept.doc.repo?.tip) continue;
 		const lost = dropped.find(({ id, doc, open }) => open !== "added" && given.get(id)!.answer === "remove" && doc.repo !== kept.doc.repo);
-		// A copy that waits for the new wording waits for the commit it is in, with all that stands there.
-		if (!lost || (place?.doc.write === "commit" && place.doc.repo === kept.doc.repo) || await inBase(kept)) continue;
-		const until = kept.open === "added" ? `is an open edit. Settle the open edits of that repository first, in an edit that keeps [${lost.id}]`
-			: target === "branch" ? 'is not in the base the way this checkout has it. Bring that checkout up to date or land the change, or use target "next"'
-			: `is on ${NEXT} only and has to land first`;
-		throw new Refusal(`[${lost.id}] stays for now: [${kept.id}] in ${kept.doc.file} ${until}. If the two have nothing to do with each other, look again with words that only the first one holds`);
+		if (!lost || await inBase(kept)) continue;
+		const stays = `[${lost.id}] stays for now: [${kept.id}] in ${kept.doc.file}`;
+		if (kept.open === "added") throw new Refusal(`${stays} is an open edit. Settle the open edits of that repository first, in an edit that keeps [${lost.id}], then look again`);
+		throw new Refusal(`${stays} is not in its base yet. Keep [${lost.id}] until that has landed${target === "branch" ? ' (a checkout behind its base: bring it up to date, or use target "next")' : ""}. ${text ? "If the new text says the same, answer merge or replace. " : ""}If the two have nothing to do with each other, look again with words that only the first one holds`);
 	}
+	const place = text ? await placeOf(desk, chosen, edit, text, dropped) : undefined;
 
 	// The new state of every file.
 	const after = new Map<Doc, string | undefined>();
