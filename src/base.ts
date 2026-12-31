@@ -83,18 +83,15 @@ function mergeLists(fork: Fields, base: Fields, disk: Fields, field: "rules" | "
 const scope = (root: string, fields: Fields) => [...fields.context, ...fields.rules].map((name) => join(root, name.split("/")[0]!));
 const RULES = "rule ", CONTEXT = "context ", FOLDER = "folder ";
 
-/** Every file one side loads, by what it is loaded as. */
-interface Loads {
-	files: Map<string, Loaded>;
-	/** The names below each rule folder, in load order. */
-	dirs: Map<string, string[]>;
-}
+/** Every file of one side at a place where some side loads instructions, by what it is loaded as. */
+type Loads = Map<string, Loaded>;
 
 /** The default AGENTS.md of a layer must not undo pi's choice of an override or sibling. */
 const leftToPi = (repo: Repository, fields: Fields, path: string) => !fields.declared.includes("context") && repo.folders.includes(dirname(path));
 
-async function loadsOf(view: View, repo: Repository, layers: Map<string, Fields>): Promise<Loads> {
-	const files: Loads["files"] = new Map(), dirs: Loads["dirs"] = new Map();
+/** The places are the same for every side: whether a file is listed is merged with the lists, and must not look like the file coming or going. */
+async function loadsOf(view: View, repo: Repository, contexts: Iterable<string>, dirs: Iterable<string>): Promise<Loads> {
+	const files: Loads = new Map();
 	for (const dir of repo.folders) {
 		for (const path of names.map((name) => join(dir, name))) {
 			const file = await view.file(path);
@@ -103,21 +100,21 @@ async function loadsOf(view: View, repo: Repository, layers: Map<string, Fields>
 			break;
 		}
 	}
-	const wanted = new Set(repo.app ? DEFAULT_RULES.map((dir) => join(repo.root, dir)) : []);
-	for (const [root, fields] of layers) {
-		for (const path of fields.context.map((name) => join(root, name))) {
-			const file = leftToPi(repo, fields, path) ? undefined : await view.file(path);
-			if (file) files.set(CONTEXT + path, file);
-		}
-		for (const name of fields.rules) wanted.add(join(root, name));
+	for (const path of contexts) {
+		const file = await view.file(path);
+		if (file) files.set(CONTEXT + path, file);
 	}
-	for (const dir of wanted) {
-		const found = await view.markdown(dir);
-		for (const file of found) files.set(RULES + file.path, file);
-		dirs.set(dir, found.map((file) => file.path));
-	}
-	return { files, dirs };
+	for (const dir of dirs) for (const file of await view.markdown(dir)) files.set(RULES + file.path, file);
+	return files;
 }
+
+const contextPaths = (repo: Repository, layers: Map<string, Fields>) => new Set([...layers].flatMap(([root, fields]) => fields.context.map((name) => join(root, name)).filter((path) => !leftToPi(repo, fields, path))));
+const ruleDirs = (repo: Repository, layers: Map<string, Fields>) => new Set([...(repo.app ? DEFAULT_RULES.map((dir) => join(repo.root, dir)) : []), ...[...layers].flatMap(([root, fields]) => fields.rules.map((name) => join(root, name)))]);
+/** Whether these lists load what the slot names. The file pi picks in a folder needs no list. */
+const listedBy = (repo: Repository, layers: Map<string, Fields>) => {
+	const contexts = contextPaths(repo, layers), dirs = [...ruleDirs(repo, layers)];
+	return (slot: string) => slot.startsWith(FOLDER) || contexts.has(slot.slice(CONTEXT.length)) || dirs.some((dir) => under(slot.slice(RULES.length), dir));
+};
 
 const sameText = (a: Loaded, ids: Iterable<string>) => [...ids].some((id) => a.ids.includes(id));
 const sameFile = (a: Loaded | undefined, b: Loaded | undefined) => a && b ? a.key === b.key && sameText(a, b.ids) : a === b;
@@ -162,29 +159,33 @@ async function readRepository(s: Snapshot, repo: Repository, ref: string, signal
 			[lists.fork, lists.base, lists.disk].forEach((side, i) => side.set(root, sides[i]!));
 			lists.merged.set(root, { rules: rules.rules, context: context.context, declared: [...rules.declared.filter((f) => f === "rules"), ...context.declared.filter((f) => f === "context")] });
 		}
-		await trees.include([...lists.fork, ...lists.base].flatMap(([root, fields]) => scope(root, fields)));
-		const disk = await loadsOf(trees.disk, repo, lists.disk);
-		await trees.include([...disk.files.values()].filter((file) => under(file.key, repo.root)).map((file) => join(repo.root, relative(repo.root, file.key).split(sep)[0]!)));
-		const fork = await loadsOf(trees.fork, repo, lists.fork), base = await loadsOf(trees.base, repo, lists.base);
+		const sides = [lists.fork, lists.base, lists.disk];
+		await trees.include(sides.flatMap((side) => [...side].flatMap(([root, fields]) => scope(root, fields))));
+		const contexts = new Set(sides.flatMap((side) => [...contextPaths(repo, side)])), dirs = new Set(sides.flatMap((side) => [...ruleDirs(repo, side)]));
+		const disk = await loadsOf(trees.disk, repo, contexts, dirs);
+		await trees.include([...disk.values()].filter((file) => under(file.key, repo.root)).map((file) => join(repo.root, relative(repo.root, file.key).split(sep)[0]!)));
+		const fork = await loadsOf(trees.fork, repo, contexts, dirs), base = await loadsOf(trees.base, repo, contexts, dirs);
 
 		/** Whether the branch wrote this text, rather than the fork or a later commit of the base. */
 		const written = async (file: Loaded) => !sameText(file, [trees.at("fork", file.key)?.oid ?? ""]) && !sameText(file, await trees.history(file.key));
 		const own = new Map<string, Loaded | undefined>();
-		for (const slot of new Set([...fork.files.keys(), ...disk.files.keys()])) {
-			const f = fork.files.get(slot), b = base.files.get(slot), d = disk.files.get(slot);
+		for (const slot of new Set([...fork.keys(), ...disk.keys()])) {
+			const f = fork.get(slot), b = base.get(slot), d = disk.get(slot);
 			if (sameFile(d, f) || sameFile(d, b)) continue;
 			// A change that landed is the base's by now, whatever became of it there.
 			if (!d && (await trees.history(f!.key)).has("")) continue;
 			if (d && b?.key === d.key && !(await written(d))) continue;
-			if (d && (!f || f.key === d.key) && sameText(d, await trees.history(d.key))) continue;
+			// Where the fork had both files, the branch only stopped loading one: that has to have landed too.
+			const uncovered = f && d && f.path !== d.path && trees.at("fork", d.path);
+			if (d && await trees.landed(d) && (!uncovered || (await trees.history(f.path)).has(""))) continue;
 			own.set(slot, d);
 		}
-		const conflict = await conflictOf(repo, trees, { fork, base, disk }, lists.merged, own);
+		const conflict = await conflictOf(repo, trees, { fork, base, disk }, lists, own);
 		if (conflict) return `this branch changed ${conflict} (update the branch to read the base)`;
 
 		const out: RepositoryRead = { sha: trees.sha, folders: new Map(), context: new Map(), keys: new Map(), layers: new Map(), rules: new Map() };
 		const chosen = async (slot: string): Promise<Instruction | undefined> => {
-			const file = own.has(slot) ? own.get(slot) : base.files.get(slot);
+			const file = own.has(slot) ? own.get(slot) : base.get(slot);
 			if (!file) return undefined;
 			// The name and the text are chosen apart: a file the branch wrote keeps its text under every name, and one it left alone has the base's.
 			const here = physical(file.key) === file.key ? await trees.disk.file(file.key) : undefined;
@@ -202,7 +203,7 @@ async function readRepository(s: Snapshot, repo: Repository, ref: string, signal
 		};
 		for (const dir of repo.folders) {
 			const slot = FOLDER + dir, file = await chosen(slot);
-			const path = (own.get(slot) ?? base.files.get(slot))?.path;
+			const path = (own.get(slot) ?? base.get(slot))?.path;
 			out.folders.set(dir, file && { path: path!, content: content(path!, file) });
 		}
 		for (const [root, fields] of lists.merged) {
@@ -221,7 +222,8 @@ async function readRepository(s: Snapshot, repo: Repository, ref: string, signal
 		}
 		for (const dir of ruleDirs(repo, lists.merged)) {
 			const files = new Map<string, Instruction>();
-			for (const path of [...new Set([...base.dirs.get(dir) ?? [], ...disk.dirs.get(dir) ?? []])].sort(inOrder)) {
+			const paths = [...base.keys(), ...own.keys()].filter((slot) => slot.startsWith(RULES)).map((slot) => slot.slice(RULES.length)).filter((path) => under(path, dir));
+			for (const path of [...new Set(paths)].sort(inOrder)) {
 				const file = await chosen(RULES + path);
 				if (file) files.set(path, file);
 			}
@@ -233,25 +235,28 @@ async function readRepository(s: Snapshot, repo: Repository, ref: string, signal
 	}
 }
 
-const ruleDirs = (repo: Repository, layers: Map<string, Fields>) => new Set([...(repo.app ? DEFAULT_RULES.map((dir) => join(repo.root, dir)) : []), ...[...layers].flatMap(([root, fields]) => fields.rules.map((name) => join(root, name)))]);
-
 /**
  * A file the branch changed that the base moved, removed or stopped loading. Which file of the base succeeds it could only be guessed, and a wrong guess loads two versions or loses one, so the
  * repository then stays on disk.
  */
-async function conflictOf(repo: Repository, trees: Trees, { fork, base, disk }: Record<"fork" | "base" | "disk", Loads>, merged: Map<string, Fields>, own: Map<string, Loaded | undefined>): Promise<string | undefined> {
+async function conflictOf(repo: Repository, trees: Trees, { fork, base, disk }: Record<"fork" | "base" | "disk", Loads>, lists: Record<"fork" | "disk" | "merged", Map<string, Fields>>, own: Map<string, Loaded | undefined>): Promise<string | undefined> {
 	if (!own.size) return undefined;
+	const inFork = listedBy(repo, lists.fork), onDisk = listedBy(repo, lists.disk), inMerged = listedBy(repo, lists.merged);
 	const kept = (path: string) => {
 		const entry = trees.at("base", path);
 		return entry !== undefined && !isLink(entry);
 	};
 	const named = (path: string, unlisted = kept(path)) => `${relative(repo.root, path).split(sep).join("/")}, which the base ${unlisted ? "no longer loads" : "moved or removed"}`;
 	for (const [slot, d] of own) {
-		const f = fork.files.get(slot), b = base.files.get(slot);
-		// Another file of a folder may come first on either side. That alone moves nothing, as long as the one the fork loaded is still where it was.
-		const aside = slot.startsWith(FOLDER) && d && d.key !== f?.key && f && (kept(f.key) || realDisk.kind(f.key) === "file");
+		if (!onDisk(slot) && !inMerged(slot)) continue;
+		const f = fork.get(slot), b = base.get(slot);
+		// Another file of a folder may come first on either side. That alone moves nothing, as long as the base still has the one the fork loaded.
+		const aside = slot.startsWith(FOLDER) && d && f && d.key !== f.key && kept(f.key);
 		if (f && !aside && b?.key !== f.key && (!b || b.key !== d?.key)) return named(f.key);
 		if (!d) continue;
+		// Its name is in use again: the base removed the file in between, or loads the fork's text under a new name.
+		const reused = f && b?.key === f.key && !sameText(b, f.ids) && ((await trees.history(f.key)).has("") || [...base].some(([other, file]) => !fork.has(other) && inMerged(other) && file.key !== f.key && sameText(file, f.ids)));
+		if (reused) return named(f.key, false);
 		const before = trees.at("fork", d.key);
 		const known = before ? !isLink(before) : [...await trees.history(d.key)].some(Boolean);
 		if (known && !kept(d.key)) return named(d.key);
@@ -259,14 +264,11 @@ async function conflictOf(repo: Repository, trees: Trees, { fork, base, disk }: 
 	const added = [...own.values()].filter((file) => file !== undefined);
 	if (!added.length) return undefined;
 	// Gone on both sides: any file the branch wrote may hold its text now.
-	for (const [slot, f] of fork.files) if (!disk.files.has(slot) && !base.files.has(slot)) return named(f.key);
-	for (const path of await trees.dropped()) return named(path);
-	const dirs = ruleDirs(repo, merged);
-	const listed = new Set([
-		...[...merged].flatMap(([root, fields]) => fields.context.map((name) => CONTEXT + join(root, name))),
-		...[...dirs].flatMap((dir) => (disk.dirs.get(dir) ?? []).map((path) => RULES + path)),
-	]);
-	for (const [slot, d] of own) if (d && !slot.startsWith(FOLDER) && !listed.has(slot)) return named(d.key, true);
+	for (const [slot, f] of fork) if (inFork(slot) && !disk.has(slot) && !base.has(slot)) return named(f.key);
+	const places = Object.values(lists), dirs = places.flatMap((side) => [...ruleDirs(repo, side)]).flatMap((dir) => [dir, physical(dir)]);
+	const loadable = (path: string) => (names.includes(basename(path)) && repo.folders.includes(dirname(path))) || places.some((side) => contextPaths(repo, side).has(path)) || dirs.some((dir) => under(path, dir));
+	for (const path of await trees.dropped(loadable)) return named(path);
+	for (const [slot, d] of own) if (d && onDisk(slot) && !inMerged(slot)) return named(d.key, true);
 	return undefined;
 }
 

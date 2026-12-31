@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readlinkSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { physical, realDisk, under } from "./disk.ts";
@@ -109,10 +109,12 @@ export interface Trees {
 	text(file: Loaded): Promise<string>;
 	/** What Git has for a file of this repository, without following links. */
 	at(side: "fork" | "base", path: string): Entry | undefined;
-	/** The ids a path had in the base after the fork; "" stands for its absence. */
+	/** The ids a path had in the base after the fork, other than the fork's own; "" stands for its absence. */
 	history(path: string): Promise<ReadonlySet<string>>;
-	/** Files the base added after the fork and has no more, which a commit of this branch touched as well. */
-	dropped(): Promise<string[]>;
+	/** Whether a file on disk differs from the fork only by what the base had after it, in its text and in every link on the way to it. */
+	landed(file: Loaded): Promise<boolean>;
+	/** Files that could load, which the base added after the fork and has no more, and which a commit of this branch touched as well. */
+	dropped(loadable: (path: string) => boolean): Promise<string[]>;
 	close(): void;
 }
 
@@ -240,6 +242,27 @@ export async function openTrees(root: string, ref: string, signal: AbortSignal):
 		markdown: async (dir) => markdownFiles(dir).flatMap((path) => fromDisk(path) ?? []),
 	};
 
+	/** The links on disk on the way from a name to its file, with their content as Git ids. */
+	function linksTo(path: string): [string, string[]][] {
+		const found: [string, string[]][] = [];
+		let here = root, rest = under(path, root) ? rel(path).split("/") : [];
+		while (rest.length && found.length < 32) {
+			here = join(here, rest.shift()!);
+			let link: string;
+			try {
+				link = readlinkSync(here);
+			} catch {
+				continue;
+			}
+			found.push([here, [id(link)]]);
+			const target = resolve(dirname(here), link);
+			if (!under(target, root)) break;
+			rest = [...rel(target).split("/").filter(Boolean), ...rest];
+			here = root;
+		}
+		return found;
+	}
+
 	const past = new Map<string, Set<string>>();
 	let scanned = 0;
 	async function scan() {
@@ -249,20 +272,32 @@ export async function openTrees(root: string, ref: string, signal: AbortSignal):
 		const versions = await git("log", ...diffFlags, "--format=", "--reverse", "--full-history", "-m", `${forkSha}..${sha}`, "--", ...paths);
 		for (const [name, { after }] of changes(versions)) {
 			if (!past.has(name)) past.set(name, new Set());
-			past.get(name)!.add(after?.oid ?? "");
+			// A merge lists what differs from either parent, the fork's version too.
+			if (!after || after.oid !== original.get(name)?.oid) past.get(name)!.add(after?.oid ?? "");
 		}
+	}
+	async function history(path: string) {
+		await scan();
+		return past.get(rel(path)) ?? new Set<string>();
 	}
 	return {
 		sha, fork: forkView, base: baseView, disk, include,
 		text: async (file) => file.text ?? blob(file.ids[0]!),
 		at: (side, path) => (side === "fork" ? original : current).get(rel(path)),
-		async history(path) {
-			await scan();
-			return past.get(rel(path)) ?? new Set();
+		history,
+		async landed(file) {
+			let later = false;
+			for (const [path, ids] of [...linksTo(file.path), ...(under(file.key, root) ? [[file.key, file.ids] as const] : [])]) {
+				if (ids.includes(original.get(rel(path))?.oid ?? "")) continue;
+				const versions = await history(path);
+				if (!ids.some((version) => versions.has(version))) return false;
+				later = true;
+			}
+			return later;
 		},
-		async dropped() {
+		async dropped(loadable) {
 			await scan();
-			const gone = [...past.keys()].filter((name) => name.endsWith(".md") && !original.has(name) && !current.has(name) && !existsSync(join(root, name)));
+			const gone = [...past.keys()].filter((name) => loadable(join(root, name)) && !original.has(name) && !current.has(name) && !existsSync(join(root, name)));
 			if (!gone.length) return [];
 			const own = await git("log", ...diffFlags.filter((flag) => flag !== "--raw"), "--name-only", "--format=", `${sha}..HEAD`, "--", ...gone);
 			const touched = new Set(own.split("\0"));

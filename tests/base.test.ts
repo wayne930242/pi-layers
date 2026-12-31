@@ -12,7 +12,7 @@ const agents = "AGENTS.md", rules = ".agents/rules/", layer = ".pi/layer.json";
 const file = (root: string, name = agents) => ({ path: join(root, name), content: readFileSync(join(root, name), "utf8") });
 const commit = (root: string) => {
 	git(root, "add", "-A");
-	git(root, "commit", "-qm", "instructions");
+	git(root, "commit", "-qm", "instructions", "--allow-empty");
 };
 /** The whole repository stays on disk, and the session is told why. */
 const staysOnDisk = (h: Harness, name: string) => assert.match(h.notices.map((n) => n.message).join("\n"), new RegExp(`this branch changed ${name.replaceAll(".", "\\.")}, which the base moved or removed.*; using disk`));
@@ -43,7 +43,7 @@ function project(t: TestContext, initial: Record<string, string> = {}, inside = 
 		commit(main);
 		git(main, "update-ref", `refs/remotes/${ref}`, "HEAD");
 	};
-	return { dir, main, wt, trustFile, advance, session: (cwd = wt) => { const h = harness(cwd, { trustFile }); sessions.push(h); return h; } };
+	return { dir, main, wt, trustFile, advance, session: (cwd = wt, promptWaitMs = 30_000) => { const h = harness(cwd, { trustFile, promptWaitMs }); sessions.push(h); return h; } };
 }
 
 test("F012 old worktree: start to first prompt, stable until compaction", async (t) => {
@@ -435,7 +435,7 @@ for (const late of [false, true]) test(`F003 slow git: prompt ${late ? "times ou
 	const { dir, wt, session, advance } = project(t);
 	advance();
 	const shim = wrapGit(t, dir, 'case " $* " in *" rev-parse "*) echo $$ > "$0.pid"; sleep 1.4;; esac');
-	const h = session();
+	const h = session(wt, late ? 1000 : 30_000);
 	await h.start();
 	if (late) {
 		const start = performance.now();
@@ -756,6 +756,12 @@ const nested: Edit = (_, __, root) => { put(join(root, "shared/z.txt"), "z"); gi
 const linkedFolder = both(write("docs/r1/x.md", "SHARED"), to("../docs/r1", ".agents/rules"));
 const guide = both(write("docs/a.md", "SHARED"), to("docs", "guide"), config({ context: ["AGENTS.md", "guide/a.md"] }));
 const nothing: Edit = () => undefined;
+const step: Edit = (_, __, root) => commit(root);
+const claude = move(agents, "CLAUDE.md", "SHARED");
+const asLink = both(move(rules + "a.md", "docs/a.md", "LANDED"), to("../../docs/a.md", rules + "a.md"));
+/** A branch older than the last edit of a file: its merge lists the fork's own version of that file once more. */
+const topic: Edit = (_, __, root) => { put(join(root, "docs/g.md"), "SHARED-0"); commit(root); git(root, "branch", "topic"); put(join(root, "docs/g.md"), "SHARED-1"); };
+const mergeTopic: Edit = (_, __, root) => { git(root, "checkout", "-q", "topic"); put(join(root, "other.txt"), "t"); commit(root); git(root, "checkout", "-q", "main"); git(root, "merge", "-q", "--no-ff", "-m", "m", "topic"); };
 /** What both start from, what each side does, every text that loads, and what the notice says of which file. */
 const outcomes: [string, Edit, Edit, Edit, string, string?][] = [
 	["a rule's link the base made a file, its target kept", linked("docs/a.md", rules + "a.md"), both(remove(rules + "a.md"), write(rules + "a.md", "BASE")), write("docs/a.md", "BRANCH"), "BRANCH old", "docs/a.md, which the base no longer loads"],
@@ -783,6 +789,25 @@ const outcomes: [string, Edit, Edit, Edit, string, string?][] = [
 	["a context file the branch made a link to one the base improved", both(write("note.md", "SHARED"), config({ context: ["AGENTS.md", "note.md"] })), write(agents, "BASE"), to(agents, "note.md"), "BASE"],
 	["rules below a linked parent folder", both(write(".claude/rules/a.md", "SHARED-a"), write(".claude/rules/k.md", "SHARED-k"), to(".claude", ".agents")), write(".claude/rules/k.md", "BASE-k"), write(".claude/rules/a.md", "BRANCH-a"), "BASE-k BRANCH-a old"],
 	["folder links in a circle", both(write(rules + "a.md", "SHARED-a"), write(rules + "k.md", "SHARED-k"), to("..", rules + "loop"), to("loop", rules + "me")), write(rules + "k.md", "BASE-k"), write(rules + "a.md", "BRANCH-a"), "BASE-k BRANCH-a old"],
+	["a folder listed for a file the branch took from the base", write("policy/x.md", "SHARED"), write("policy/x.md", "BASE"), both(write("policy/x.md", "BASE"), config({ rules: ["policy"] })), "BASE old"],
+	["a listed file of the base's that the fork lacks", nothing, write("docs/new.md", "BASE"), both(write("docs/new.md", "BASE"), config({ context: ["AGENTS.md", "docs/new.md"] })), "BASE old"],
+	["a file the branch lists, the base merged an older topic", topic, mergeTopic, config({ context: ["AGENTS.md", "docs/g.md"] }), "SHARED-1 old"],
+	["a file the branch links, the base merged an older topic", topic, mergeTopic, to("../../docs/g.md", rules + "g.md"), "SHARED-1 old"],
+	["a file of the base's the branch links as a rule", write("docs/g.md", "SHARED"), write("docs/g.md", "BASE"), both(write("docs/g.md", "BASE"), to("../../docs/g.md", rules + "g.md")), "BASE old"],
+	["an override added, the base moved the folder's file to a rule", write(agents, "SHARED"), move(agents, rules + "g.md", "BASE"), write("AGENTS.override.md", "BRANCH"), "BRANCH", "AGENTS.md, which the base moved or removed"],
+	["an override added, the base moved the folder's file and wrote another", claude, both(move("CLAUDE.md", rules + "g.md", "BASE"), write(agents, "BASE-slim")), write("AGENTS.override.md", "BRANCH"), "BRANCH", "CLAUDE.md, which the base moved or removed"],
+	["a context file renamed leaving a link, the base moved it to a rule", claude, move("CLAUDE.md", rules + "g.md", "BASE"), both(move("CLAUDE.md", agents, "BRANCH"), to(agents, "CLAUDE.md")), "BRANCH", "CLAUDE.md, which the base moved or removed"],
+	["an edited file the base moved, its name in use again", write(agents, "SHARED"), both(move(agents, rules + "g.md", "SHARED"), write(agents, "BASE-slim")), write(agents, "BRANCH"), "BRANCH", "AGENTS.md, which the base moved or removed"],
+	["an edited rule the base moved and rewrote, its name in use again later", write(rules + "a.md", "SHARED"), both(move(rules + "a.md", rules + "b.md", "BASE"), step, write(rules + "a.md", "BASE-new")), write(rules + "a.md", "BRANCH"), "BRANCH old", rules + "a.md, which the base moved or removed"],
+	["an override that landed, folded back by the base", write(agents, "SHARED"), both(write("AGENTS.override.md", "LANDED"), step, remove("AGENTS.override.md"), write(agents, "BASE")), both(write("AGENTS.override.md", "LANDED"), step), "BASE"],
+	["a linked rule that landed, its target moved on by the base", write(rules + "a.md", "SHARED"), both(asLink, step, move("docs/a.md", "docs/b.md", "BASE"), to("../../docs/b.md", rules + "a.md")), both(asLink, step), "BASE old"],
+	["a rename that landed, moved on by the base", claude, both(move("CLAUDE.md", agents, "LANDED"), step, move(agents, rules + "g.md", "BASE")), both(move("CLAUDE.md", agents, "LANDED"), step), "BASE"],
+	["an override the branch removed after taking the base's text of the file below it", both(write("AGENTS.override.md", "SHARED-over"), write(agents, "SHARED")), write(agents, "BASE"), both(remove("AGENTS.override.md"), write(agents, "BASE")), "BASE"],
+	["a folder the branch lists, the base added a file to it", write("policy/x.md", "SHARED"), write("policy/y.md", "BASE"), config({ rules: ["policy"] }), "BASE SHARED old"],
+	["a folder the base lists, the branch added a file to it", write("policy/x.md", "SHARED"), config({ rules: ["policy"] }), write("policy/n.md", "BRANCH"), "BRANCH SHARED old"],
+	["an edited rule, the base lists the parent folder", policy, config({ rules: ["policy"] }), write("policy/a/x.md", "BRANCH"), "BRANCH old"],
+	["an edited rule in a folder the branch no longer lists", both(write("policy/x.md", "SHARED"), config({ rules: ["policy"] })), write(agents, "BASE"), both(write("policy/x.md", "BRANCH"), config({ rules: [] })), "BASE"],
+	["a plan that landed and went, beside a listed document", guide, both(write("docs/plan.md", "x"), step, remove("docs/plan.md"), step), both(write("docs/plan.md", "x"), step, remove("docs/plan.md"), step, write(rules + "n.md", "BRANCH")), "BRANCH SHARED old"],
 ];
 for (const [what, start, base, branch, loads, notice] of outcomes) test(`C5 what loads: ${what}`, async (t) => {
 	const { dir, main, wt, session } = project(t);
@@ -796,8 +821,9 @@ for (const [what, start, base, branch, loads, notice] of outcomes) test(`C5 what
 	editing(wt, branch);
 	const h = session();
 	await h.start();
-	const { systemPrompt } = await h.prompt([file(wt)]);
-	const texts = systemPrompt.replaceAll(dir, "").match(/\b(BASE|BRANCH|SHARED)(-\w+)?|\bold\b|\bzed\b/g) ?? [];
+	const picked = ["AGENTS.override.md", agents, "CLAUDE.md"].find((name) => existsSync(join(wt, name)));
+	const { systemPrompt } = await h.prompt(picked ? [file(wt, picked)] : []);
+	const texts = systemPrompt.replaceAll(dir, "").match(/\b(BASE|BRANCH|SHARED|LANDED)(-\w+)?|\bold\b|\bzed\b/g) ?? [];
 	assert.deepEqual([...new Set(texts)].sort(), loads.split(" ").sort());
 	assert.equal(h.notices.map((n) => n.message.match(/this branch changed (.*?) \(update/)?.[1] ?? n.message).join("\n"), notice ?? "");
 });

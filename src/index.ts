@@ -26,6 +26,8 @@ export interface LayersOptions {
 	disposeTimeoutMs?: number;
 	/** Deadline for the whole background read, including all repositories. */
 	baseTimeoutMs?: number;
+	/** How long the first prompt waits for the base; 1 s. */
+	promptWaitMs?: number;
 	/** SDK embedders can pass the same option as DefaultResourceLoader. */
 	noContextFiles?: boolean;
 }
@@ -140,7 +142,7 @@ export function createLayersExtension(options: LayersOptions = {}) {
 		});
 
 		pi.on("before_agent_start", async (event, ctx) => {
-			const deadline = performance.now() + 1000;
+			const deadline = performance.now() + (options.promptWaitMs ?? 1000);
 			await current(ctx.cwd, ctx);
 			if (bases && controller && !timedOut) {
 				const timer = new AbortController();

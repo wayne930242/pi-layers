@@ -46,20 +46,22 @@ Of two layers with the same logical root only the inner one loads. Today a workt
 | Files inside a submodule | disk; the base tree holds only a commit id for them |
 | Skills and prompts | disk in this version; their scripts run from their folder, and pi keeps the first skill of a name, which is the worktree's own |
 
-**Three sides, compared by what loads.** pi-layers works out what a session would load from the merge base of `HEAD` and the base (the fork), from the base, and from the checkout: for each folder the file pi picks, each listed context file, each rule file, with the file its links lead to and the text. How a file came to load does not matter, be it a rename, a link or another list in `layer.json`, so none of these has to be recognised.
+**Three sides, compared by what loads.** pi-layers compares the merge base of `HEAD` and the base (the fork), the base, and the checkout: for each folder the file pi picks, each context file and each rule file, with the file its links lead to and the text. How a file came to load does not matter, be it a rename or a link, so none of these has to be recognised.
 
-- What loads the same on the branch as on the fork is taken from the base, whatever the base made of it.
+- What is the same on the branch as on the fork is taken from the base, whatever the base made of it.
 - What the branch added, removed or changed wins. Uncommitted, untracked and ignored files count. Line endings alone are no change, since Git may write CRLF to disk (`core.autocrlf`).
-- A version that occurs in the base's history of that path after the fork has landed. It does not count, so a change that was squash-merged and later improved on the base is read from the base. A branch that restores a version from before the fork has changed the file.
+- What the branch has and the base had after the fork has landed, in the text and in every link that leads to it. It does not count, so a change that was squash-merged and later improved on the base is read from the base. A branch that restores a version from before the fork has changed the file.
 - The name and the text are decided apart. A file the branch wrote keeps its text under every name it loads by; a file the branch only links to or lists has the base's text.
-- `rules` and `context` are lists. Entries each side added or removed since the fork are both applied. A change to another field of `layer.json` does not touch them.
+- `rules` and `context` are lists, merged on their own: entries each side added or removed since the fork are both applied. Files are compared wherever any side lists them, so a folder one side lists brings the files of both. A change to another field of `layer.json` does not touch the lists.
 
 **Changed here, moved there.** The whole repository is read from disk, and the notice and `/layers` name the file and say to update the branch, when
 
-- the branch changed something that the base moved, removed, replaced by a link, or stopped listing; or
-- something of the fork is gone on both sides and the branch wrote any instruction, which may now hold its text.
+- the branch changed something that the base moved, removed, replaced by a link, or stopped listing; this holds too when the base used the name again for another text, and when the branch put another file of the folder before the moved one; or
+- something the fork loaded is gone on both sides and the branch wrote any instruction, which may now hold its text.
 
 Which file of the base succeeds which file of the branch could only be guessed from their likeness, and a wrong guess loads two contradicting versions or loses one. Renames the branch has no part in need no guess. A rule the branch only deleted and the base renamed loads under its new name: the base still wants it, and the branch says so again by deleting that one.
+
+Not noticed, for the same reason: the base moves a file, edits it and uses the old name again, all in one commit; or it splits a section out into a new file. A branch that edited that file then loads its own version beside the base's new one until it is updated.
 
 **Context files go by folder.** pi loads the first of `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md` and `CLAUDE.MD` in a folder. Each side makes its own pick, and the picks are compared: an override file the branch added wins the folder. pi's entry is replaced, inserted in folder order, or removed. An entry from the main checkout of the same repository is removed. Nothing is inserted when pi's context files are switched off.
 
