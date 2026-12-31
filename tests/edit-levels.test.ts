@@ -108,6 +108,18 @@ test("a generated user file: new wording goes to the first source, a later one c
 	assert.equal(userText(), before);
 });
 
+test("a statement moved from the user to a project: his file waits for the landing, and the commit names no local path", async (t) => {
+	const { h, main, agent, userText } = project(t), ask = { words: ["changelog"], level: "." };
+	put(join(agent, "AGENTS.md"), "Stay brief.\n\nKeep a changelog in every web project.\n");
+	await edit(h, ask, { text: "- Keep a changelog for this project.", answer: () => "replace" });
+	assert.match(userText(), /changelog/);
+	assert.match(read(main, "log", "-1", "--format=%B", NEXT), /\nRemoves: user AGENTS\.md [0-9a-f]{8}$/);
+	land(main);
+	await edit(h, ask, { answer: (entry) => (entry.includes("every web project") ? "remove" : "keep") });
+	assert.equal(userText(), "Stay brief.\n");
+	assert.match(await look(h, { words: ["zzz"], level: "." }), /Entries \(0\):\n\nNow apply/);
+});
+
 test("plain edits of governed files are blocked and name the tool", async (t) => {
 	const { h, main, wt, dir, agent, configure } = project(t, { ".pi/layer.json": '{"context":["AGENTS.md","docs/house.md"],"rules":["house"]}', "docs/house.md": "House.\n", "sub/AGENTS.md": "Sub.\n", "docs/free.md": "Free.\n" });
 	const source = join(dir, "source.md");

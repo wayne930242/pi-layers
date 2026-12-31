@@ -64,6 +64,8 @@ function neutral(reason: string, said: readonly string[]): string {
 
 function answered(found: Found, answers: readonly Answer[]): Map<string, Answer> {
 	const given = new Map(answers.map((answer) => [answer.id, answer]));
+	const twice = answers.filter((answer) => given.get(answer.id)!.answer !== answer.answer);
+	if (twice.length) throw new Refusal(`two different answers for: ${twice.map(({ id }) => id).join(", ")}`);
 	const all = [...found.matches, ...found.owed];
 	const gone = answers.filter(({ id }) => !all.some((match) => match.id === id));
 	const missing = found.matches.filter(({ id }) => !given.has(id));
@@ -240,7 +242,7 @@ export async function apply(desk: Desk, query: Query, edit: Edit, means: Means):
 	for (const repo of order) {
 		const changes = new Map<string, Change>();
 		for (const [doc, text] of now) if (doc.repo === repo) changes.set(slashes(repo, doc), { text, mode: repo.files.get(slashes(repo, doc)) ?? "100644" });
-		const trailers = repo === place?.doc.repo ? owed.map((match) => owedTrailer(repo, match)) : [];
+		const trailers = repo === place?.doc.repo ? owed.map((match) => owedTrailer(repo, match, found.levels[0]!)) : [];
 		const subject = reason.split("\n")[0]!, short = subject.length > 60 ? `${[...subject].slice(0, 57).join("")}...` : subject;
 		const message = [`docs: ${short}`, ...(reason === short ? [] : [reason]), `Date: ${date}${trailers.map((line) => `\n${line}`).join("")}`].join("\n\n");
 		commits.push({ repo, commit: await repo.next.commit(repo.tip!.on, changes, `${message}\n`) });

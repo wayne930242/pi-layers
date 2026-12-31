@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { budgetOf, sizeOf } from "./budget.ts";
 import { type Desk, type Doc, type Level, type Repo, type Target, tilde, USER } from "./desk.ts";
 import { expandHome, physical } from "./disk.ts";
@@ -41,10 +41,11 @@ export interface Found {
 
 const between = (from: string, to: string) => encodeURI(relative(from, to).split(sep).join("/")) || ".";
 
-/** `Removes: <repository> <file> <entry id>`; the repository as seen from the one that holds the commit, so that no local path is published. */
-export function owedTrailer(holder: Repo, match: Match): string {
-	const { repo, file, key } = match.doc;
-	return `${OWED}: ${repo ? between(holder.logical, repo.logical) : USER} ${encodeURI(repo ? relative(repo.root, key).split(sep).join("/") : file)} ${match.id}`;
+/** `Removes: <repository> <file> <entry id>`; the repository as seen from the one that holds the commit, and of a user file only its name, so that no local path is published. */
+export function owedTrailer(holder: Repo, match: Match, user: Level): string {
+	const { doc, id } = match, { repo, key } = doc;
+	const own = !repo || user.loads.some((load) => load.doc === doc);
+	return `${OWED}: ${own ? USER : between(holder.logical, repo.logical)} ${encodeURI(own ? basename(key) : relative(repo.root, key).split(sep).join("/"))} ${id}`;
 }
 
 async function owedOf(desk: Desk, repos: Repo[], user: Level): Promise<Owed[]> {
@@ -56,7 +57,7 @@ async function owedOf(desk: Desk, repos: Repo[], user: Level): Promise<Owed[]> {
 				const [place, path, id] = value.split(" ").map((part) => decodeURI(part));
 				if (!place || !path || !id || out.has(id)) continue;
 				let doc: Doc | undefined;
-				if (place === USER) doc = user.loads.find((load) => load.doc.file === path)?.doc;
+				if (place === USER) doc = user.loads.find(({ doc }) => basename(doc.key) === path && entriesOf(doc.file, doc.text).some((entry) => entry.id === id))?.doc;
 				else {
 					const logical = resolve(holder.logical, place);
 					if (!desk.repos.has(logical) && !existsSync(join(logical, ".git"))) continue;
@@ -128,10 +129,12 @@ export function describeFound(desk: Desk, query: Query, { levels, chosen, repos,
 		...(desk.skipped.length ? ["", "Not searched on a base:", ...new Set(desk.skipped.map((line) => `  ${line}`))] : []),
 	];
 	const notes = { added: "open edit, not in the text: keep adds it", removed: `${NEXT} removed it, the base still has it` };
-	const body = matches.map((match) => `${place(match)}${match.open ? ` (${notes[match.open]})` : ""}\n${match.text}`);
-	const debts = owed.filter((one) => one.landed), waiting = owed.length - debts.length;
+	const landed = owed.filter((one) => one.landed), waiting = owed.length - landed.length;
+	const due = (match: Match) => landed.some(({ id }) => id === match.id);
+	const body = matches.map((match) => `${place(match)}${match.open ? ` (${notes[match.open]})` : due(match) ? " (its removal is owed, the new wording has landed)" : ""}\n${match.text}`);
+	const debts = landed.filter((one) => !matches.some((match) => match.id === one.id));
 	const tail = [
-		...(debts.length ? ["", "Removals still owed (their new wording has landed; answer remove, no text needed):", ...debts.map((one) => (matches.some((match) => match.id === one.id) ? place(one) : `${place(one)}\n${one.text}`))] : []),
+		...(debts.length ? ["", "Removals still owed (their new wording has landed; answer remove, no text needed):", ...debts.map((one) => `${place(one)}\n${one.text}`)] : []),
 		...(waiting ? ["", `${plural(waiting, "removal waits", "removals wait")} for the new wording to land.`] : []),
 		"",
 		chosen ? "Now apply: the new wording and one answer per entry (keep, merge, replace, remove)." : "Now look again with the lowest level that covers every place the statement holds.",
