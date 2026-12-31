@@ -247,10 +247,10 @@ async function conflictOf(repo: Repository, trees: Trees, { fork, base, disk }: 
 	};
 	const named = (path: string, unlisted = kept(path)) => `${relative(repo.root, path).split(sep).join("/")}, which the base ${unlisted ? "no longer loads" : "moved or removed"}`;
 	/** Its name is in use again: the base removed the file in between, or loads the fork's text under a new name. */
-	const reused = async (f: Loaded, b: Loaded | undefined) => b?.key === f.key && !sameText(b, f.ids) && ((await trees.history(f.key)).has("") || [...base].some(([other, file]) => {
+	const reused = async (f: Loaded, b: Loaded | undefined) => b?.key === f.key && !sameText(b, f.ids) && ((await trees.history(f.key)).has("") || (await Promise.all([...base].map(async ([other, file]) => {
 		const before = fork.get(other);
-		return !(before && sameText(before, f.ids)) && inMerged(other) && file.key !== f.key && sameText(file, f.ids);
-	}));
+		return !(before && sameText(before, f.ids)) && inMerged(other) && file.key !== f.key && (sameText(file, f.ids) || sameText(f, await trees.history(file.key)));
+	}))).some(Boolean));
 	// Only the branch lists it, and the base moved or removed it.
 	for (const [slot, d] of disk) if (!own.has(slot) && onDisk(slot) && !inFork(slot) && !inBase(slot) && fork.has(slot) && !base.has(slot)) return named(d.key);
 	for (const [slot, d] of own) {
@@ -267,17 +267,24 @@ async function conflictOf(repo: Repository, trees: Trees, { fork, base, disk }: 
 	}
 	const added = [...own].filter(([slot, file]) => file && (onDisk(slot) || inMerged(slot)));
 	if (!added.length) return undefined;
+	const loads = (side: Loads, listed: (slot: string) => boolean, key: string) => [...side].some(([slot, file]) => file.key === key && listed(slot));
 	// Gone on both sides: any file the branch wrote may hold its text now.
 	for (const [slot, f] of fork) {
 		if (!inFork(slot) || (disk.has(slot) && onDisk(slot))) continue;
-		if (!base.has(slot) || !inBase(slot)) return named(f.key);
-		if (await reused(f, base.get(slot))) return named(f.key, false);
+		const b = base.get(slot);
+		if (!b || !inBase(slot)) {
+			// Only listed another way by now, on both sides.
+			if (loads(disk, onDisk, f.key) && loads(base, inBase, f.key)) continue;
+			return named(f.key);
+		}
+		if (b.key !== f.key) return named(f.key);
+		if (await reused(f, b)) return named(f.key, false);
 	}
 	const places = Object.values(lists), dirs = places.flatMap((side) => [...ruleDirs(repo, side)]).flatMap((dir) => [dir, physical(dir)]);
 	// A rule folder may hold a link to another folder. A link to one file does not make its folder a place for rules.
 	const rulesOf = (side: Loads) => [...side.values()].filter((file) => side.get(RULES + file.path) === file);
 	dirs.push(...rulesOf(disk).map((file) => physical(dirname(file.path))));
-	for (const [name, side] of [["fork", fork], ["base", base]] as const) dirs.push(...rulesOf(side).filter((file) => !trees.at(name, file.path)).map((file) => dirname(file.key)));
+	for (const view of [trees.fork, trees.base]) for (const dir of new Set(places.flatMap((side) => [...ruleDirs(repo, side)]))) dirs.push(...await view.folders(dir));
 	const loadable = (path: string) => (names.includes(basename(path)) && repo.folders.includes(dirname(path))) || places.some((side) => contextPaths(repo, side).has(path)) || dirs.some((dir) => under(path, dir));
 	for (const path of await trees.dropped(loadable)) return named(path);
 	for (const [slot, d] of own) if (d && onDisk(slot) && !inMerged(slot)) return named(d.key, true);

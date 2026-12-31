@@ -100,10 +100,16 @@ export interface View {
 	markdown(dir: string): Promise<Loaded[]>;
 }
 
+/** A side Git holds. */
+export interface TreeView extends View {
+	/** Every folder of the repository that a rule folder leads to, links followed. */
+	folders(dir: string): Promise<string[]>;
+}
+
 export interface Trees {
 	sha: string;
-	fork: View;
-	base: View;
+	fork: TreeView;
+	base: TreeView;
 	disk: View;
 	include(paths: string[]): Promise<void>;
 	text(file: Loaded): Promise<string>;
@@ -170,7 +176,7 @@ export async function openTrees(root: string, ref: string, signal: AbortSignal):
 		return { path, key: physical(file), text, ids: [...new Set([text, unix(text)])].map(id) };
 	}
 
-	function treeView(entries: Map<string, Entry>): View & { reset(): void } {
+	function treeView(entries: Map<string, Entry>): TreeView & { reset(): void } {
 		let folders: Map<string, Set<string>> | undefined;
 		function children(name: string) {
 			if (!folders) {
@@ -214,27 +220,29 @@ export async function openTrees(root: string, ref: string, signal: AbortSignal):
 				// A link out of the repository can be broken here: the checkout's own file then stands in.
 				return found?.disk ? fromDisk(path, found.path) ?? fromDisk(path) : undefined;
 			},
-			async markdown(dir) {
-				const files: Loaded[] = [], seen = new Set<string>();
-				async function walk(folder: string) {
-					const found = await locate(folder);
-					if (!found || found.entry || seen.has(found.path)) return;
-					seen.add(found.path);
-					if (found.disk) {
-						for (const file of markdownFiles(found.path)) files.push(fromDisk(join(folder, relative(found.path, file)), file)!);
-						return;
-					}
-					for (const name of [...children(rel(found.path)) ?? []].sort((a, b) => a.localeCompare(b, "en"))) {
-						const path = join(folder, name), child = await locate(join(found.path, name));
-						if (child?.entry && name.endsWith(".md")) files.push({ path, key: child.path, ids: [child.entry.oid] });
-						else if (child?.disk && realDisk.kind(child.path) === "file") files.push(...(name.endsWith(".md") ? [fromDisk(path, child.path)!] : []));
-						else await walk(path);
-					}
-				}
-				await walk(dir);
-				return files.filter(Boolean);
-			},
+			folders: async (dir) => [...(await read(dir)).seen],
+			markdown: async (dir) => (await read(dir)).files,
 		};
+		async function read(dir: string) {
+			const files: Loaded[] = [], seen = new Set<string>();
+			async function walk(folder: string) {
+				const found = await locate(folder);
+				if (!found || found.entry || seen.has(found.path)) return;
+				seen.add(found.path);
+				if (found.disk) {
+					for (const file of markdownFiles(found.path)) files.push(fromDisk(join(folder, relative(found.path, file)), file)!);
+					return;
+				}
+				for (const name of [...children(rel(found.path)) ?? []].sort((a, b) => a.localeCompare(b, "en"))) {
+					const path = join(folder, name), child = await locate(join(found.path, name));
+					if (child?.entry && name.endsWith(".md")) files.push({ path, key: child.path, ids: [child.entry.oid] });
+					else if (child?.disk && realDisk.kind(child.path) === "file") files.push(...(name.endsWith(".md") ? [fromDisk(path, child.path)!] : []));
+					else await walk(path);
+				}
+			}
+			await walk(dir);
+			return { files: files.filter(Boolean), seen };
+		}
 	}
 	const forkView = treeView(original), baseView = treeView(current);
 	const disk: View = {
