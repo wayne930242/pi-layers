@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DESCRIPTION } from "../src/edit-tool.ts";
@@ -112,6 +113,9 @@ test("the fresh reader: a finding about the edit blocks, one about older text is
 	await refused([main], () => edit(h, tabs, replace), /both cannot hold/);
 	assert.match(prompt, /User instructions stay here[^]*Use two spaces[^]*<entry file="web\/AGENTS\.md" answer="replace: it is settled anew">\n- Use tabs/);
 	assert.doesNotMatch(prompt, /secret remark/);
+	assert.equal(h.readerOptions?.cacheRetention, "none", "a bridge runs such a call apart from its session");
+	h.reader = () => finding("Use two spaces ... indentation.", "Run the unit tests first.");
+	await refused([main], () => edit(h, tabs, replace), /both cannot hold/);
 	h.reader = () => finding("words that stand nowhere");
 	await refused([main], () => edit(h, tabs, replace), /quoted text that is not there/);
 	h.reader = () => "I see no problem.";
@@ -131,14 +135,28 @@ test("after the third refusal the user gets the edit and the findings, and it re
 	assert.match(h.notices.at(-1)!.message, /Use two spaces[^]*tabs are gone/);
 	h.reader = () => '{"findings":[]}';
 	await refused([main], () => edit(h, tabs, replace), /with the user/);
-	await h.fire("input", { source: "interactive", text: "go on" });
+	await h.fire("tool_result", { toolName: "ask_user_question", toolCallId: "q", input: {}, content: [], isError: false });
 	await edit(h, tabs, replace);
+});
+
+test("three refusals stop edits of that level alone, and a child is told to report to the session above", async (t) => {
+	const { h, main } = project(t), before = process.env.PI_SUBAGENT_ID;
+	process.env.PI_SUBAGENT_ID = "child";
+	t.after(() => { if (before === undefined) delete process.env.PI_SUBAGENT_ID; else process.env.PI_SUBAGENT_ID = before; });
+	h.reader = () => JSON.stringify({ findings: [{ kind: "lost", passages: ["Use tabs for indentation."], why: "tabs are gone" }] });
+	for (let i = 0; i < 2; i++) await assert.rejects(edit(h, tabs, replace), /tabs are gone/);
+	await assert.rejects(edit(h, tabs, replace), /report the edit and the open findings/);
+	h.reader = () => '{"findings":[]}';
+	await edit(h, { words: ["zzz"], level: "user" }, { text: "Answer in short sentences." });
+	assert.equal(ref(main, NEXT), "");
 });
 
 test("the commit message never quotes the conversation", async (t) => {
 	const { h, main } = project(t);
 	h.said = ["Honestly, I hate tabs in this project. Change it."];
 	await refused([main], () => edit(h, tabs, { ...replace, reason: "I hate tabs in this project" }), /quotes the conversation/);
+	await refused([main], () => edit(h, tabs, { ...replace, reason: "Seen in /Users/someone/web" }), /names a path of this computer/);
+	await refused([main], () => edit(h, tabs, { ...replace, text: `- Look into \`${homedir()}\` for tabs.` }), /write "~"/);
 });
 
 test("a repository without a base, or with the branch checked out or diverged, is refused with the way out", async (t) => {
@@ -220,4 +238,43 @@ test("target branch writes this checkout from the base's text and leaves it unco
 	assert.equal(read(main, "status", "--porcelain"), "");
 	await edit(h, { words: ["unit tests"], level: ".", target: "branch" }, { text: "- Run all tests.", answer: () => "replace" });
 	assert.match(readFileSync(join(wt, "AGENTS.md"), "utf8"), /all tests\.\n- Use two spaces/);
+});
+
+test("names that are no fault of the edit pass: ignored folders, names an old entry had, files each project has", async (t) => {
+	const { h, main } = project(t, { ".gitignore": "dist/\nnode_modules/\n", "AGENTS.md": "- Build with `tools/gone.sh` first.\n" });
+	await edit(h, { words: ["zzz"], level: "." }, { text: "- Never commit `dist/` or `node_modules/`; see [100%](docs/../.gitignore)." });
+	await edit(h, { words: ["Build"], level: "." }, { text: "- Build with `tools/gone.sh`, always first.", answer: () => "replace" });
+	assert.match(next(main), /always first/);
+	await refused([main], () => edit(h, { words: ["zzz"], level: "." }, { text: "- See [the plan](docs/100%.md)." }), /names docs\/100%\.md/);
+	await edit(h, { words: ["zzz"], level: "user" }, { text: "Read the project's `CLAUDE.md` and `docs/none.md` first." });
+});
+
+test("a trailer of the same name in the history, made by others, is left alone", async (t) => {
+	const { h, main } = project(t);
+	save(main, {}, "Clean up\n\nRemoves: 50% of the code");
+	publish(main);
+	await edit(h, tabs, replace);
+	const report = await look(h, tabs);
+	assert.match(report, /Entries \(1\)/);
+	assert.doesNotMatch(report, /owed|wait/);
+});
+
+test("an edit that is open while the base renames the file goes to the file pi picks now", async (t) => {
+	const { h, main } = project(t);
+	await edit(h, tabs, replace);
+	git(main, "rm", "-q", "AGENTS.md");
+	save(main, { "CLAUDE.md": "# Web project\n\nA new and longer introduction to the whole thing.\n\n- Something quite different stands here.\n- Deploy from main.\n" });
+	publish(main);
+	assert.deepEqual(entries(await look(h, tabs)).map(({ file, text }) => [file, text.split("\n")[0]]), [["web/CLAUDE.md", "- Use two spaces for indentation."]]);
+	await edit(h, tabs, { answer: () => "keep" });
+	assert.throws(() => next(main), "no AGENTS.md that would hide it");
+	assert.match(next(main, "CLAUDE.md"), /Deploy from main\.\n- Use two spaces for indentation\.\n$/);
+});
+
+test("target branch works in another checkout when the level lies there", async (t) => {
+	const { main, wt, session } = project(t), h = session(main);
+	await edit(h, { ...tabs, level: wt, target: "branch" }, replace);
+	assert.match(readFileSync(join(wt, "AGENTS.md"), "utf8"), /two spaces/);
+	assert.equal(read(main, "status", "--porcelain"), "");
+	assert.equal(ref(main, NEXT), "");
 });

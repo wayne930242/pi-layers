@@ -1,6 +1,8 @@
 import { existsSync } from "node:fs";
 import { dirname, extname, join, relative, sep } from "node:path";
 import type { Doc, Level } from "./desk.ts";
+import { runGit } from "./base-tree.ts";
+import { USER } from "./desk.ts";
 import { expandHome, under } from "./disk.ts";
 import { entriesOf, sentencesOf } from "./entries.ts";
 
@@ -36,12 +38,21 @@ export function repeats(views: readonly SessionView[], after: After, added: read
 	return { blocking: [...blocking], others: [...others] };
 }
 
+/** A name as it was before `encodeURI`; one that never was encoded stays. */
+export const decoded = (name: string) => {
+	try {
+		return decodeURI(name);
+	} catch {
+		return name;
+	}
+};
+
 const FILE = /^(?:\.{1,2}\/|~\/|\/)?[\w@.+-]+(?:\/[\w@.+-]+)*\/?$/;
 const KNOWN = new Set([".md", ".mdc", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".json", ".jsonc", ".py", ".sh", ".go", ".rs", ".yml", ".yaml", ".toml", ".sql", ".css", ".html", ".txt"]);
 
 /** The files and links a text names: every Markdown link, and code spans that can only be a path. */
 export function references(text: string): string[] {
-	const links = [...text.matchAll(/\]\(\s*<?([^)\s>]+)>?[^)]*\)/g)].map(([, target]) => target!).filter((target) => !/^(?:[a-z][a-z\d+.-]*:|#|\/\/)/i.test(target)).map((target) => decodeURI(target.replace(/[#?].*$/, "")));
+	const links = [...text.matchAll(/\]\(\s*<?([^)\s>]+)>?[^)]*\)/g)].map(([, target]) => target!).filter((target) => !/^(?:[a-z][a-z\d+.-]*:|#|\/\/)/i.test(target)).map((target) => decoded(target.replace(/[#?].*$/, "")));
 	const spans = [...text.replace(/^ *(`{3,}|~{3,})[\s\S]*?^ *\1.*$/gm, "").matchAll(/(?<!`)`([^`\n]+)`(?!`)/g)].map(([, span]) => span!.trim().replace(/:\d+(?:-\d+)?$/, "")).filter((span) => {
 		if (!FILE.test(span) || /^[\w-]+\.(?:com|org|net|dev|io|ai|app)\//.test(span)) return false;
 		// `/layers` is a command, not a path.
@@ -50,8 +61,8 @@ export function references(text: string): string[] {
 	return [...new Set([...links, ...spans])].filter(Boolean);
 }
 
-/** The names in a text that lead nowhere in the version it lands on. */
-export function deadReferences(text: string, doc: Doc, level: Level, after: After): string[] {
+/** The names in a text that lead nowhere in the version it lands on. A name an entry it replaces had already is no fault of this edit. */
+export async function deadReferences(text: string, doc: Doc, level: Level, after: After, replaced: readonly string[], signal: AbortSignal): Promise<string[]> {
 	const { repo } = doc, committed = doc.write === "commit" && repo?.trees !== undefined;
 	const files = committed ? new Set(repo.files.keys()) : undefined;
 	if (committed) for (const [other, text] of after) if (other.repo === repo) files![text === undefined ? "delete" : "add"](relative(repo.root, other.key).split(sep).join("/"));
@@ -62,11 +73,21 @@ export function deadReferences(text: string, doc: Doc, level: Level, after: Afte
 		const parent = [...repo!.files].find(([file, mode]) => mode === "160000" && (name === file || name.startsWith(`${file}/`)));
 		return parent ? existsSync(path) : [...files].some((file) => file.startsWith(`${name}/`));
 	};
-	return references(text).filter((name) => {
+	const old = new Set(replaced.flatMap(references)), dirs = [...new Set([dirname(doc.key), level.dir, repo?.root])].filter((dir) => dir !== undefined);
+	const dead = references(text).filter((name) => {
+		if (old.has(name)) return false;
 		if (/^[~/]/.test(name)) return !existsSync(expandHome(name));
+		// The user's own instructions speak of files that each project has or not.
+		if (level.name === USER) return false;
 		const path = name.replace(/\/$/, "");
-		if ([dirname(doc.key), level.dir, repo?.root].some((dir) => dir !== undefined && there(join(dir, path)))) return false;
+		if (dirs.some((dir) => there(join(dir, path)))) return false;
 		// A bare file name may speak of a file of that name wherever it is.
 		return path.includes("/") || !files || ![...files].some((file) => file.endsWith(`/${path}`));
 	});
+	if (!dead.length || !repo || !doc.write) return dead;
+	// What the repository ignores, such as a build folder, is never in a version and still real.
+	const places = new Map(dead.map((name) => [name, dirs.map((dir) => join(dir, name)).filter((path) => under(path, repo.root)).map((path) => relative(repo.root, path).split(sep).join("/") + (name.endsWith("/") ? "/" : ""))]));
+	// It fails for a path inside a submodule, which is then not ignored here.
+	const ignored = new Set((await runGit(repo.root, signal, ["check-ignore", "-z", "--stdin"], { input: [...places.values()].flat().map((path) => `${path}\0`).join(""), pathspecs: true, answers: [1, 128] })).out.split("\0"));
+	return dead.filter((name) => !places.get(name)!.some((path) => ignored.has(path)));
 }

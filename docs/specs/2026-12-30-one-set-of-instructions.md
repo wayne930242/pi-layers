@@ -97,7 +97,7 @@ pi-layers blocks `edit` and `write` on the files the tool governs and names the 
 - **`next`**, the default: a commit on `agents/next`, a branch from the base, one per repository. This is for a statement that holds from now on.
 - **`branch`**: the working tree of the current checkout, left uncommitted. This is for a change that belongs to the branch's own work, such as documenting a command the branch adds.
 
-For `branch`, `look`, the checks and the reader use the version this session reads. The file is written as that version plus the edit, so a file the branch had not changed starts from the base's text and loses none of its newer statements.
+For `branch`, `look`, the checks and the reader use the version this session reads. The file is written as that version plus the edit, so a file the branch had not changed starts from the base's text and loses none of its newer statements. The checkout is the one the level lies in, else the session's.
 
 Both take the same checks. Without a base, `next` refuses and says which `base` entry to add.
 
@@ -112,7 +112,7 @@ Input: the statement, the target, a few search words in every language the files
 
 An entry is one list item with its children, one paragraph, or any other block such as a table or a code block. Its id is made from the file, a hash of its text and its number among equal ones.
 
-When the chosen level lies above the checkout, `look` also searches the repositories below that level and returns their matching entries: the submodules of an umbrella, and for the user level the repositories named in `base` and `trusted`. Without this, a statement moved up could repeat or contradict one in a project nobody looked at.
+When the chosen level lies above the checkout, `look` also searches the repositories below that level and returns their matching entries: the submodules of an umbrella, and for the user level the repositories named in `base` and `trusted`. One that is not trusted is named and never read. Without this, a statement moved up could repeat or contradict one in a project nobody looked at.
 
 `look` returns at most 8 KB. Beyond that it gives counts per file and asks for narrower words. For the target `next` it reads `agents/next` where that is open, local and remote, else the base.
 
@@ -136,14 +136,14 @@ They judge the final state of the whole edit, all repositories together.
 1. **Nothing moved.** If the tip changed since `look`, `apply` repeats the search and refuses when an entry has no answer or another text. The tip the checks ran on is the expected old value when writing.
 2. **Budget.** Each level has a budget in always-loaded bytes: the larger of 2 KB and its size when the tool first saw it. Pointers to path rules and skill descriptions count. An edit that would pass it takes as much out of the same level. When nothing there can go, the user decides.
 3. **No repeat.** No sentence stands twice in what one session loads.
-4. **No dead reference.** Files and links the text names exist in the version it lands on.
+4. **No dead reference.** Files and links the text names exist in the version it lands on, or the repository ignores them. A name the replaced entry had already passes, and so does a relative name at the user level, where each project has its own files.
 5. **Samples.** The TTSR extension runs a stream rule's `blocks` and `allows` samples. Without that extension a stream rule is refused.
 
 ### Check by a fresh reader
 
 One call to the session's model, without the conversation. It reads the always-loaded text as a session would see it after the edit, all levels together, plus the rules on the same matter and the entries before the edit. An edit above the checkout gets one such view for each repository with a match. The reader reports only contradictions, repeats and lost meaning, each with the two passages. A finding, and a repeat found in code, blocks only when one of its passages is text the edit adds or changes; others are listed. This also catches an entry that `look` missed because it used other words.
 
-A finding sends the edit back. The writer cannot wave it through. After the third refusal the edit and the open findings go to the user. When the call itself fails, nothing is written.
+A finding sends the edit back. The writer cannot wave it through. After the third refusal the edit and the open findings go to the user, or from a child to the session above it, and edits of that level rest until the next message or answer. A passage the reader did not quote word for word counts as the edit's. When the call itself fails, nothing is written.
 
 **Statements of the owner that contradict each other.** The later one wins when both speak of the same case. When that is not clear, the agent asks him with both passages.
 
@@ -155,9 +155,9 @@ A finding sends the edit back. The writer cannot wave it through. After the thir
 - **Base moved** while the branch has not landed. The base is merged in with `git merge-tree --write-tree` and a commit with two parents. The branch is never rebased and never needs a forced push. On a conflict, `look` shows the open edits against the new base and the agent settles them in one edit.
 - When the local and the remote `agents/next` have diverged, `apply` refuses and says so.
 - The tool does not push. The agent delivers the branch the way the project delivers any change, so the project's own hooks, checks and reviews apply.
-- The commit message gives the reason and the date in neutral words, never a quote from the conversation: others can read the repository.
+- The commit message gives the reason and the date in neutral words, never a quote from the conversation or a path of this computer: others can read the repository.
 
-**Several repositories.** One commit each. The new wording lands first and the old copies go after it has landed, so nothing is missing in between. The first commit lists what is owed as trailers, `Removes: <repository> <file> <entry id>`. `look` reads them in the history of `agents/next`, local and remote, since a squash merge drops them from the base, and shows each one whose commit has landed until the entry is gone.
+**Several repositories.** One commit each. The new wording lands first and the old copies go after it has landed, so nothing is missing in between. The first commit lists what is owed as trailers, `Removes: <repository> <file> <entry id>`. `look` reads them in the history of `agents/next`, local and remote, since a squash merge drops them from the base, and shows each one whose commit, or a later one of the branch, has landed until the entry is gone.
 
 ### User level
 

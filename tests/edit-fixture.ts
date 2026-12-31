@@ -88,3 +88,23 @@ export async function refused(roots: string[], run: () => Promise<unknown>, why:
 	await assert.rejects(run, why);
 	assert.deepEqual(state(), before, "nothing was written");
 }
+
+/** An umbrella with two submodules that say the same, and an old worktree of the first one. */
+export function umbrella(t: TestContext, files: Record<string, string> = { "AGENTS.md": "Umbrella intro line.\n", ".pi/layer.json": '{"name":"umbrella"}' }) {
+	const space = workspace(t), root = join(space.dir, "umbrella"), wt = join(space.dir, "wt-a");
+	repository(root, files);
+	for (const name of ["a", "b"]) {
+		const source = join(space.dir, `${name}-source`);
+		repository(source, { "AGENTS.md": `Project ${name} intro line.\n\n- Merge by squash, with one approval.\n`, "docs/house.md": `House rule ${name}: name every branch after its ticket.\n` });
+		git(root, "submodule", "add", "-q", source, `apps/${name}`);
+		const checkout = join(root, "apps", name);
+		git(checkout, "config", "user.name", "tester");
+		git(checkout, "config", "user.email", "tester@example.invalid");
+		publish(checkout);
+	}
+	save(root);
+	publish(root);
+	const a = join(root, "apps/a"), b = join(root, "apps/b");
+	git(a, "worktree", "add", "-qb", "feature", wt);
+	return { ...space, root, a, b, wt, h: space.session(wt) };
+}

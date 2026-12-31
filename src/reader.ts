@@ -71,7 +71,8 @@ export async function freshReading(reading: Reading, ask: Ask, signal: AbortSign
 	// Whether a finding concerns the edit is told by its passages, so they have to be there.
 	const loose = findings.find(({ passages }) => !passages.some((passage) => holds([...all, ...touched], passage)));
 	if (loose) throw new Error(`it quoted text that is not there: ${loose.passages[0]!.slice(0, 120)}`);
-	const mine = ({ passages }: Finding) => passages.some((passage) => holds(touched, passage));
+	// A passage that is not there word for word may be a shortened quote of the edit, so it counts as the edit's.
+	const mine = ({ passages }: Finding) => passages.some((passage) => holds(touched, passage) || (letters(passage) !== "" && !holds(all, passage)));
 	return { blocking: findings.filter(mine), others: findings.filter((finding) => !mine(finding)) };
 }
 

@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { budgetOf, sizeOf } from "./budget.ts";
+import { decoded } from "./checks.ts";
 import { type Desk, type Doc, type Level, type Repo, type Target, tilde, USER } from "./desk.ts";
 import { expandHome, physical } from "./disk.ts";
 import { type Entry, entriesOf, mentions, sentencesOf } from "./entries.ts";
@@ -10,6 +11,7 @@ import { NEXT } from "./next.ts";
 
 export const LIMIT = 8 * 1024;
 export const OWED = "Removes";
+const ENTRY_ID = /^[0-9a-f]{8}(?:-\d+)?$/;
 
 export interface Match extends Entry {
 	doc: Doc;
@@ -48,14 +50,23 @@ export function owedTrailer(holder: Repo, match: Match, user: Level): string {
 	return `${OWED}: ${own ? USER : between(holder.logical, repo.logical)} ${encodeURI(own ? basename(key) : relative(repo.root, key).split(sep).join("/"))} ${id}`;
 }
 
+/** A later commit of the branch holds this one's wording, or replaced it in an edit of its own. */
+async function hasLanded({ next, ref, tip }: Repo, commit: string): Promise<boolean> {
+	if (await next.landed(commit, tip!.base)) return true;
+	for (const later of await next.after(commit, ref)) if (await next.landed(later, tip!.base)) return true;
+	return false;
+}
+
 async function owedOf(desk: Desk, repos: Repo[], user: Level): Promise<Owed[]> {
-	const out = new Map<string, Owed>();
+	const out = new Map<string, Owed>(), settled = new Map<string, Promise<boolean>>();
+	const landed = (holder: Repo, commit: string) => settled.get(commit) ?? settled.set(commit, hasLanded(holder, commit)).get(commit)!;
 	for (const holder of repos) {
 		if (!holder.tip) continue;
 		for (const { commit, values } of await holder.next.trailers(OWED, holder.ref)) {
 			for (const value of values) {
-				const [place, path, id] = value.split(" ").map((part) => decodeURI(part));
-				if (!place || !path || !id || out.has(id)) continue;
+				const [place, path, id] = value.split(" ").map(decoded);
+				// Others may use a trailer of this name for something else.
+				if (!place || !path || !id || !ENTRY_ID.test(id) || out.has(id)) continue;
 				let doc: Doc | undefined;
 				if (place === USER) doc = user.loads.find(({ doc }) => basename(doc.key) === path && entriesOf(doc.file, doc.text).some((entry) => entry.id === id))?.doc;
 				else {
@@ -64,7 +75,7 @@ async function owedOf(desk: Desk, repos: Repo[], user: Level): Promise<Owed[]> {
 					doc = await desk.at(await desk.repo(logical), path);
 				}
 				const entry = doc && entriesOf(doc.file, doc.text).find((entry) => entry.id === id);
-				if (entry) out.set(id, { ...entry, doc: doc!, commit, landed: await holder.next.landed(commit, holder.tip.base) });
+				if (entry) out.set(id, { ...entry, doc: doc!, commit, landed: await landed(holder, commit) });
 			}
 		}
 	}
@@ -75,10 +86,10 @@ async function owedOf(desk: Desk, repos: Repo[], user: Level): Promise<Owed[]> {
 async function openEdits(desk: Desk, repo: Repo): Promise<Match[]> {
 	const out: Match[] = [];
 	for (const { path, fork, branch, base } of repo.tip?.conflicts ?? []) {
-		const doc = await desk.at(repo, path) ?? desk.fresh(join(repo.root, path), repo);
+		const doc = await desk.at(repo, path) ?? await desk.heir(repo, path) ?? desk.fresh(join(repo.root, path), repo), stands = entriesOf(doc.file, doc.text);
 		const [was, mine, now] = [fork, branch, base].map((text) => entriesOf(doc.file, text)) as [Entry[], Entry[], Entry[]];
 		const has = (list: Entry[], id: string) => list.some((entry) => entry.id === id);
-		out.push(...mine.filter(({ id }) => !has(was, id) && !has(now, id)).map((entry) => ({ ...entry, doc, open: "added" as const })));
+		out.push(...mine.filter(({ id }) => !has(was, id) && !has(now, id) && !has(stands, id)).map((entry) => ({ ...entry, doc, open: "added" as const })));
 		out.push(...now.filter(({ id }) => has(was, id) && !has(mine, id)).map((entry) => ({ ...entry, doc, open: "removed" as const })));
 	}
 	return out;

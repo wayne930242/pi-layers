@@ -196,9 +196,9 @@ export function createLayersExtension(options: LayersOptions = {}) {
 		});
 		pi.on("session_tree", rearm);
 
-		pi.on("input", (event) => {
-			if (event.source !== "extension") editing.heard();
-		});
+		// A new turn of the conversation, and an answer to a question the agent asked.
+		pi.on("input", () => editing.heard());
+		pi.on("before_agent_start", () => editing.heard());
 
 		pi.on("tool_call", async (event, ctx) => {
 			if (event.toolName !== "edit" && event.toolName !== "write") return undefined;
@@ -208,6 +208,7 @@ export function createLayersExtension(options: LayersOptions = {}) {
 		});
 
 		pi.on("tool_result", (event, ctx) => {
+			if (event.toolName === "ask_user_question") editing.heard();
 			if (pending.length === 0) return undefined;
 			const target = fileTarget(event);
 			if (target === undefined) return undefined;

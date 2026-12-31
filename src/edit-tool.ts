@@ -1,9 +1,10 @@
+import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { apply, type Edit, Refusal, type Samples } from "./apply.ts";
 import { noteSizes } from "./budget.ts";
-import { Desk, type Target } from "./desk.ts";
-import { checkoutOf } from "./checkout.ts";
-import { physical, realDisk } from "./disk.ts";
+import { Desk, type Target, USER } from "./desk.ts";
+import { checkoutOf, logicalOf } from "./checkout.ts";
+import { expandHome, physical, realDisk, under } from "./disk.ts";
 import { governed } from "./guard.ts";
 import { askModel, describeFinding } from "./reader.ts";
 import { describeFound, type Query, search } from "./search.ts";
@@ -62,6 +63,15 @@ function userTexts(ctx: Context): string[] {
 	});
 }
 
+/** The folder an edit is judged from: the session's, or for the target `branch` a level in another checkout, such as a worktree the session works in from outside. */
+function placeOf(ctx: Context, target: Target, level: string | undefined): { cwd: string; appTrusted: boolean } {
+	const here = { cwd: ctx.cwd, appTrusted: ctx.isProjectTrusted() };
+	if (target !== "branch" || level === undefined || level === USER) return here;
+	const at = physical(resolve(ctx.cwd, expandHome(level))), own = checkoutOf(physical(ctx.cwd), realDisk), there = checkoutOf(at, realDisk);
+	if (there.kind === "none" || (own.kind !== "none" && (under(own.root, there.root) || logicalOf(own.root, realDisk) === there.root))) return here;
+	return { cwd: at, appTrusted: here.appTrusted && own.kind !== "none" && logicalOf(own.root, realDisk) === logicalOf(there.root, realDisk) };
+}
+
 export interface EditToolOptions {
 	trustFile: () => string;
 	/** The context files this session has loaded, as its last prompt showed them. */
@@ -70,7 +80,8 @@ export interface EditToolOptions {
 
 export function registerEditTool(pi: ExtensionAPI, { trustFile, loaded }: EditToolOptions) {
 	let looked: Query | undefined;
-	let refusals = 0;
+	/** The reader's refusals of edits of one level, since the user last had a word. */
+	const refusals = new Map<string, number>();
 
 	const samples = (signal: AbortSignal): Samples => async (path, rule) => {
 		let answer: Promise<unknown> | undefined;
@@ -82,9 +93,10 @@ export function registerEditTool(pi: ExtensionAPI, { trustFile, loaded }: EditTo
 	};
 
 	const run = async (input: Input, signal: AbortSignal, ctx: Context): Promise<string> => {
-		if (input.action === "apply" && refusals >= ROUNDS) throw new Error("the fresh reader refused this three times; the edit and its findings are with the user. Wait for an answer");
+		const refused = refusals.get(looked?.level ?? "") ?? 0;
+		if (input.action === "apply" && refused >= ROUNDS) throw new Error("the fresh reader refused this three times; the edit and its findings are with the user. Wait for an answer");
 		const target = input.target ?? (input.action === "apply" ? looked?.target : undefined) ?? "next";
-		const desk = new Desk({ cwd: ctx.cwd, trustFile: trustFile(), appTrusted: ctx.isProjectTrusted(), target, signal });
+		const desk = new Desk({ ...placeOf(ctx, target, input.level ?? looked?.level), trustFile: trustFile(), target, signal });
 		try {
 			if (desk.trust.error) throw new Error(`${desk.trust.file}: ${desk.trust.error}`);
 			if (input.action === "look") {
@@ -103,13 +115,15 @@ export function registerEditTool(pi: ExtensionAPI, { trustFile, loaded }: EditTo
 			const edit: Edit = { text: input.text, form: input.form ?? "sentence", file: input.file, paths: input.paths, under: input.under, reason: input.reason ?? "", answers: input.answers ?? [] };
 			const done = await apply(desk, looked, edit, { ask: askModel(ctx), samples: samples(signal), said: () => userTexts(ctx) });
 			looked = undefined;
-			refusals = 0;
+			refusals.clear();
 			return done.report;
 		} catch (error) {
-			if (!(error instanceof Refusal) || !error.findings || ++refusals < ROUNDS) throw error;
+			if (!(error instanceof Refusal) || !error.findings) throw error;
+			refusals.set(looked!.level!, refused + 1);
+			if (refused + 1 < ROUNDS) throw error;
 			const open = error.findings.map(describeFinding).join("\n");
 			ctx.ui.notify(`pi-layers: an edit of ${looked!.level} was refused three times.\n\n${input.text ?? "(removals only)"}\n\nOpen findings:\n${open}`, "warning");
-			throw new Error(`${error.message}\n\nThis was the third refusal. The user was shown the edit and the open findings: stop, and ask with both passages`);
+			throw new Error(`${error.message}\n\nThis was the third refusal. ${process.env.PI_SUBAGENT_ID ? "Stop, and report the edit and the open findings, with both passages, to the session that started you" : "The user was shown the edit and the open findings: stop, and ask with both passages"}`);
 		} finally {
 			await desk.close();
 		}
@@ -128,15 +142,15 @@ export function registerEditTool(pi: ExtensionAPI, { trustFile, loaded }: EditTo
 	});
 
 	return {
-		/** The user spoke, so an edit that rested can go on. */
-		heard: () => { refusals = 0; },
+		/** The user, or the session above, had a word, so an edit that rested can go on. */
+		heard: () => refusals.clear(),
 		/** Why a plain edit of this file is blocked, if it is. */
 		async refuse(path: string, ctx: ExtensionContext): Promise<string | undefined> {
 			if (!pi.getActiveTools().includes(EDIT_TOOL)) return undefined;
 			const place = checkoutOf(physical(ctx.cwd), realDisk);
 			const app = place.kind !== "none" && ctx.isProjectTrusted() ? place.root : undefined;
 			if (!(await governed(path, { trustFile: trustFile(), app, loaded: loaded() }, ctx.signal ?? new AbortController().signal))) return undefined;
-			return `${path} holds standing instructions. Change it with ${EDIT_TOOL}: look, then apply; target "branch" writes to this checkout.`;
+			return `${path} holds standing instructions. Change it with ${EDIT_TOOL}: look, then apply; target "branch" writes to the checkout its "level" lies in.`;
 		},
 	};
 }

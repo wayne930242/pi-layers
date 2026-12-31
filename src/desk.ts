@@ -43,6 +43,8 @@ export interface Doc {
 	write?: "commit" | "disk";
 	/** What the disk held when the edit was planned, where it is written to the disk. */
 	disk?: string;
+	/** Why this edit cannot change it, where its repository gives no reason. */
+	why?: string;
 	repo?: Repo;
 }
 
@@ -133,6 +135,8 @@ export class Desk {
 	/** Repositories by the path they stand for. */
 	readonly repos = new Map<string, Promise<Repo>>();
 	readonly docs = new Map<string, Doc>();
+	/** The names repositories have in ids and messages. */
+	private readonly labels = new Map<string, string>();
 	/** Places that could hold a copy and were not searched, with the reason. */
 	readonly skipped: string[] = [];
 	readonly options: DeskOptions;
@@ -186,15 +190,33 @@ export class Desk {
 		})());
 	}
 
+	/** A repository's name, the same from every checkout and computer: its folder, and for a submodule the way there from the outermost repository. */
+	private label({ logical }: Repo): string {
+		const outer = ancestors(logical).find((dir) => { const at = checkoutOf(dir, realDisk); return at.kind !== "none" && at.root === dir; }) ?? logical;
+		const name = slashes(relative(dirname(outer), logical)), known = this.labels.get(name);
+		if (known === undefined) this.labels.set(name, logical);
+		// Two repositories side by side in other folders can share a name; the second one keeps its path.
+		return known === undefined || known === logical ? name : tilde(logical);
+	}
+
 	/** The one Doc of a real file, so that every place that loads it sees the same edit. */
 	private async doc(file: Loaded, repo: Repo | undefined, view: View): Promise<Doc> {
 		const known = this.docs.get(file.key);
 		if (known) return known;
-		const inside = repo && under(file.key, repo.root), committed = inside && repo.trees !== undefined && view === repo.trees.base;
+		const home = this.options.target === "next" && file.text !== undefined ? checkoutOf(dirname(file.key), realDisk) : undefined;
+		if (home && home.kind !== "none" && home.root !== repo?.root && this.trusts(home.root, logicalOf(home.root, realDisk))) {
+			// A listed file can stand in a submodule or behind a link: its own repository takes the edit.
+			const there = await this.at(await this.repo(home.root), relative(home.root, file.key));
+			if (there) {
+				this.docs.set(file.key, there);
+				return there;
+			}
+		}
+		const inside = repo && under(file.key, repo.root), committed = this.options.target === "next" && inside && repo.trees !== undefined && view === repo.trees.base;
 		const text = file.text ?? await repo!.trees!.text(file);
 		const app = checkoutOf(physical(this.options.cwd), realDisk);
 		const mine = this.options.target === "branch" && inside && app.kind !== "none" && app.root === repo.root;
-		const doc: Doc = { key: file.key, text, file: inside ? `${basename(repo.logical)}/${slashes(relative(repo.root, file.key))}` : tilde(file.key), ...(inside ? { repo } : {}), ...(committed && file.text === undefined ? { write: "commit" } : mine ? { write: "disk", disk: realDisk.read(file.key) } : {}) };
+		const doc: Doc = { key: file.key, text, file: inside ? `${this.label(repo)}/${slashes(relative(repo.root, file.key))}` : tilde(file.key), ...(inside ? { repo } : {}), ...(committed && file.text === undefined ? { write: "commit" } : mine ? { write: "disk", disk: realDisk.read(file.key) } : {}) };
 		this.docs.set(file.key, doc);
 		return doc;
 	}
@@ -221,7 +243,7 @@ export class Desk {
 			let config: Pick<LayerConfig, "rules" | "context" | "declared"> | undefined;
 			if (trusted) {
 				const read = session?.resolution.layers.find((layer) => layer.root === dir)?.config;
-				await repo?.trees?.include([join(dir, ".pi")]);
+				await this.include(repo, [join(dir, ".pi")]);
 				const file = read ? undefined : await view.file(join(dir, LAYER_FILE));
 				const parsed = file && parseLayerConfig(file.text ?? await repo!.trees!.text(file), dir);
 				config = read ?? (parsed && "config" in parsed ? parsed.config : undefined);
@@ -229,7 +251,7 @@ export class Desk {
 			const folders = physicalChain.has(at) ? [dir] : [];
 			const ruleDirs = [...new Set([...(config?.rules ?? []), ...(top ? DEFAULT_RULES : [])])].map((name) => join(dir, name));
 			const contexts = (config?.context ?? []).map((name) => join(dir, name)).filter((path) => !leftToPi({ folders }, config!, path));
-			await repo?.trees?.include([...names.map((name) => join(dir, name)), ...contexts, ...ruleDirs]);
+			await this.include(repo, [...names.map((name) => join(dir, name)), ...contexts, ...ruleDirs]);
 			const files = await loadsOf(view, { root: dir, logical, folders, outer: [], candidates: [], app: false }, contexts, ruleDirs);
 			if (!files.size && !top && !config && at !== keep) continue;
 			const loads: Load[] = [];
@@ -241,7 +263,9 @@ export class Desk {
 				loads.push({ doc, kind: kindOf(doc.text) });
 			}
 			const first = [...files.keys()].find((slot) => !slot.startsWith("rule "));
-			const context = first ? this.docs.get(files.get(first)!.key)! : this.fresh(contexts[0] ?? join(dir, "AGENTS.md"), repo);
+			// A context file this session does not load is still the one to go on with: a second name beside it would hide it, or be hidden.
+			const there = (path: string) => (repo?.trees && !session ? repo.files.has(slashes(relative(repo.root, path))) : realDisk.kind(path) === "file");
+			const context = first ? this.docs.get(files.get(first)!.key)! : await this.place(names.map((name) => join(dir, name)).find(there) ?? contexts[0] ?? join(dir, "AGENTS.md"), repo);
 			const skills = [...(session?.resolution.layers.find((layer) => layer.root === dir)?.config.skills ?? this.skillsOf(dir)), ...(top ? [".agents/skills", ".pi/skills"] : [])].map((name) => join(dir, name));
 			levels.unshift({ name: tilde(logical), logical, dir, repo, loads, context, ruleDir: ruleDirs[0], skillDir: skills[0], skillBytes: [...new Set(skills.flatMap((path) => skillFiles(path)).map(physical))].reduce((sum, path) => sum + skillCost(realDisk.read(path) ?? ""), 0) });
 		}
@@ -253,13 +277,33 @@ export class Desk {
 		return parsed && "config" in parsed ? parsed.config.skills : [];
 	}
 
+	/** Indexes these paths; a link or a submodule on the way is indexed itself, so that what is behind it is found. */
+	private async include(repo: Repo | undefined, paths: string[]): Promise<void> {
+		const passes = (path: string) => ancestors(path).find((dir) => repo && dir !== repo.root && under(dir, repo.root) && /^1[26]0000$/.test(repo.files.get(slashes(relative(repo.root, dir))) ?? ""));
+		await repo?.trees?.include(paths.map((path) => passes(path) ?? path));
+	}
+
+	/** Where new wording goes: the file of that name with the links on the way followed, with the text it has already. */
+	async place(path: string, repo: Repo | undefined): Promise<Doc> {
+		if (this.options.target === "next" && repo?.trees) {
+			await this.include(repo, [path]);
+			const at = await repo.trees.base.real(path), file = at === undefined ? undefined : await repo.trees.base.file(at);
+			if (file) return this.doc(file, repo, repo.trees.base);
+			const doc = this.fresh(at ?? path, repo);
+			return at === undefined ? { ...doc, write: undefined, why: "a link or a submodule on the way leads out of its repository" } : doc;
+		}
+		const at = physical(path), doc = this.fresh(at, repo);
+		// The session reads no such file, but there is one: its text must not go unseen.
+		return this.docs.has(at) || realDisk.read(at) === undefined ? doc : { ...doc, write: undefined, why: "it exists, and this session does not load it" };
+	}
+
 	/** A file that is not there yet. */
 	fresh(path: string, repo: Repo | undefined): Doc {
 		const known = this.docs.get(path);
 		if (known) return known;
 		const app = checkoutOf(physical(this.options.cwd), realDisk);
 		const mine = this.options.target === "branch" && app.kind !== "none" && app.root === repo?.root;
-		return { key: path, file: repo ? `${basename(repo.logical)}/${slashes(relative(repo.root, path))}` : tilde(path), text: "", repo, ...(mine ? { write: "disk", disk: realDisk.read(path) } : this.options.target === "next" && repo?.trees ? { write: "commit" } : {}) };
+		return { key: path, file: repo ? `${this.label(repo)}/${slashes(relative(repo.root, path))}` : tilde(path), text: "", repo, ...(mine ? { write: "disk", disk: realDisk.read(path) } : this.options.target === "next" && repo?.trees ? { write: "commit" } : {}) };
 	}
 
 	/** The user's own files. A generated one stands for its sources, which are what an edit changes. */
@@ -273,7 +317,7 @@ export class Desk {
 				// Git runs only in trusted repositories; a source in any other is a plain file.
 				const repo = this.trusts(place.root, logicalOf(place.root, realDisk)) ? await this.repo(place.root) : undefined;
 				if (repo?.trees && repo.root === place.root) {
-					await repo.trees.include([physical(path)]);
+					await this.include(repo, [physical(path)]);
 					const file = await repo.trees.base.file(physical(path));
 					if (file) doc = await this.doc(file, repo, repo.trees.base);
 				}
@@ -299,6 +343,7 @@ export class Desk {
 			if (place.kind === "none" || place.root !== path) return void this.skipped.push(`${tilde(path)}: no checkout`);
 			const repo = await this.repo(path);
 			if (found.has(repo.logical)) return;
+			if (repo.reason?.endsWith("not trusted")) return void this.skipped.push(`${repo.reason}, not searched`);
 			found.set(repo.logical, repo);
 			if (repo.reason) this.skipped.push(`${repo.reason}; its files were read from the disk`);
 			await inside(repo, repo.root);
@@ -321,14 +366,14 @@ export class Desk {
 		const paths = [...repo.files.keys()].map((path) => join(repo.root, path)).filter((path) => under(path, dir));
 		const contexts = paths.filter((path) => names.includes(basename(path))), dirs = DEFAULT_RULES.map((name) => join(repo.root, name)).filter((path) => under(path, dir));
 		const configs = paths.filter((path) => path.endsWith(`${sep}${LAYER_FILE}`));
-		await trees.include([...contexts, ...dirs, ...configs]);
+		await this.include(repo, [...contexts, ...dirs, ...configs]);
 		for (const path of configs) {
 			const file = await view.file(path), root = dirname(dirname(path)), parsed = file && parseLayerConfig(await trees.text(file), root);
 			if (!parsed || !("config" in parsed)) continue;
 			contexts.push(...parsed.config.context.map((name) => join(root, name)));
 			dirs.push(...parsed.config.rules.map((name) => join(root, name)));
 		}
-		await trees.include([...contexts, ...dirs]);
+		await this.include(repo, [...contexts, ...dirs]);
 		for (const path of contexts) {
 			const file = await view.file(path);
 			if (file) docs.add(await this.doc(file, repo, view));
@@ -337,11 +382,17 @@ export class Desk {
 		return [...docs];
 	}
 
+	/** The context file pi picks now in the folder of one the base has no more. */
+	async heir(repo: Repo, path: string): Promise<Doc | undefined> {
+		const at = names.indexOf(basename(path)) < 0 ? undefined : names.map((name) => slashes(join(dirname(path), name))).find((one) => repo.files.has(one));
+		return at === undefined ? undefined : this.at(repo, at);
+	}
+
 	/** One committed file of a repository, by its path there. */
 	async at(repo: Repo, path: string): Promise<Doc | undefined> {
 		const key = join(repo.root, path);
 		if (!repo.trees) return this.docs.get(key);
-		await repo.trees.include([key]);
+		await this.include(repo, [key]);
 		const file = await repo.trees.base.file(key);
 		return file && this.doc(file, repo, repo.trees.base);
 	}

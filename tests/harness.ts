@@ -14,6 +14,8 @@ export interface Harness {
 	base?: Record<string, unknown>;
 	/** Answers the fresh reader's call; it finds nothing unless a test says so. */
 	reader: (prompt: string) => string | Promise<string>;
+	/** The options of the fresh reader's last call. */
+	readerOptions?: Record<string, unknown>;
 	/** The tools the session has active. */
 	active: string[];
 	/** What the user wrote in the session. */
@@ -70,8 +72,9 @@ export function harness(cwd: string, options: LayersOptions, trusted = true): Ha
 		isProjectTrusted: () => trusted,
 		model: { id: "session-model" },
 		modelRegistry: {
-			streamSimple: (_model: unknown, context: { messages: Array<{ content: string }> }) => ({
+			streamSimple: (_model: unknown, context: { messages: Array<{ content: string }> }, options: Record<string, unknown>) => ({
 				result: async () => {
+					h.readerOptions = options;
 					try {
 						return { stopReason: "stop", content: [{ type: "text", text: await h.reader!(context.messages[0]!.content) }] };
 					} catch (error) {

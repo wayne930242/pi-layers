@@ -1,29 +1,10 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
-import { edit, entries, ids, look, next, NEXT, project, publish, read, ref, refused, repository, save, workspace } from "./edit-fixture.ts";
+import { test } from "node:test";
+import { edit, entries, ids, look, next, NEXT, project, publish, read, ref, refused, repository, save, umbrella } from "./edit-fixture.ts";
 import { git, put } from "./fixture.ts";
 
-/** An umbrella with two submodules that say the same, and an old worktree of the first one. */
-function umbrella(t: TestContext) {
-	const space = workspace(t), root = join(space.dir, "umbrella"), wt = join(space.dir, "wt-a");
-	repository(root, { "AGENTS.md": "Umbrella intro line.\n", ".pi/layer.json": '{"name":"umbrella"}' });
-	for (const name of ["a", "b"]) {
-		const source = join(space.dir, `${name}-source`);
-		repository(source, { "AGENTS.md": `Project ${name} intro line.\n\n- Merge by squash, with one approval.\n` });
-		git(root, "submodule", "add", "-q", source, `apps/${name}`);
-		const checkout = join(root, "apps", name);
-		git(checkout, "config", "user.name", "tester");
-		git(checkout, "config", "user.email", "tester@example.invalid");
-		publish(checkout);
-	}
-	save(root);
-	publish(root);
-	const a = join(root, "apps/a"), b = join(root, "apps/b");
-	git(a, "worktree", "add", "-qb", "feature", wt);
-	return { ...space, root, a, b, wt, h: space.session(wt) };
-}
 /** Brings `agents/next` into the base by a squash. */
 function land(root: string, path = "AGENTS.md") {
 	save(root, { [path]: next(root, path) }, "squash");
@@ -32,23 +13,23 @@ function land(root: string, path = "AGENTS.md") {
 
 test("a statement moved up: both copies are shown, then owed until the new wording landed and they are gone", async (t) => {
 	const { h, root, a, b, wt } = umbrella(t), ask = { words: ["squash"], level: root };
-	assert.deepEqual(entries(await look(h, ask)).map(({ file }) => file), ["a/AGENTS.md", "b/AGENTS.md"]);
+	assert.deepEqual(entries(await look(h, ask)).map(({ file }) => file), ["umbrella/apps/a/AGENTS.md", "umbrella/apps/b/AGENTS.md"]);
 	const report = await edit(h, ask, { text: "- Merge by squash, with one approval.", answer: () => "replace" });
 	assert.match(report, /Owed once this has landed/);
 	assert.equal(next(root), "Umbrella intro line.\n\n- Merge by squash, with one approval.\n");
 	assert.deepEqual([ref(a, NEXT), ref(b, NEXT)], ["", ""]);
 	assert.deepEqual(read(root, "log", "-1", "--format=%(trailers:key=Removes,valueonly)", NEXT).split("\n").map((line) => line.replace(/ \w+$/, "")), ["apps/a AGENTS.md", "apps/b AGENTS.md"]);
 
-	const early = await look(h, ask), copies = (text: string) => ids(text, (entry) => (/^[ab]\//.test(entry) ? "remove" : "keep"));
+	const early = await look(h, ask), copies = (text: string) => ids(text, (entry) => (/^umbrella\/apps\//.test(entry) ? "remove" : "keep"));
 	assert.match(early, /2 removals wait/);
 	await refused([root, a, b], () => h.tool("layers_edit", { action: "apply", reason: "x", answers: copies(early) }), /has not landed yet/);
 	land(root);
 	const due = await look(h, { ...ask, words: ["nothing here"] });
 	assert.match(due, /Removals still owed/);
 	assert.equal(entries(due).length, 2);
-	await edit(h, ask, { answer: (entry) => (/^a\//.test(entry) ? "remove" : "keep") });
+	await edit(h, ask, { answer: (entry) => (/apps\/a\//.test(entry) ? "remove" : "keep") });
 	assert.doesNotMatch(next(a), /squash/);
-	assert.deepEqual(entries(await look(h, { ...ask, words: ["nothing here"] })).map(({ file }) => file), ["b/AGENTS.md"]);
+	assert.deepEqual(entries(await look(h, { ...ask, words: ["nothing here"] })).map(({ file }) => file), ["umbrella/apps/b/AGENTS.md"]);
 
 	// A ref that cannot move leaves the first commit standing, and the report says so.
 	await edit(h, { words: ["Project"], level: root }, { answer: () => "keep", text: "- Another statement for everyone." });

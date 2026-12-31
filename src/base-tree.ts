@@ -20,6 +20,8 @@ function gitOptions(cwd: string, signal: AbortSignal) {
 export interface GitCall {
 	env?: Record<string, string>;
 	input?: string;
+	/** Without `--literal-pathspecs`, which some commands refuse. */
+	pathspecs?: true;
 	/** Exit codes that are answers, not failures. */
 	answers?: number[];
 }
@@ -27,7 +29,7 @@ export interface GitCall {
 /** One Git call for writing to `agents/next`, under the same protections as the reads. */
 export async function runGit(cwd: string, signal: AbortSignal, args: string[], call: GitCall = {}): Promise<{ code: number; out: string }> {
 	const { env, ...options } = gitOptions(cwd, signal);
-	const running = run("git", [...flags, ...args], { ...options, env: { ...env, ...call.env }, maxBuffer: 64 * 1024 * 1024 });
+	const running = run("git", [...(call.pathspecs ? flags.filter((flag) => flag !== "--literal-pathspecs") : flags), ...args], { ...options, env: { ...env, ...call.env }, maxBuffer: 64 * 1024 * 1024 });
 	// Git may exit without reading its input; its exit code then says why.
 	running.child.stdin!.on("error", () => undefined).end(call.input ?? "");
 	try {
@@ -125,6 +127,8 @@ export interface View {
 
 /** A side Git holds. */
 export interface TreeView extends View {
+	/** The path a file of this name has, or will have, with the links of its folders followed; undefined where that is outside this repository's tree. */
+	real(path: string): Promise<string | undefined>;
 	/** Every folder of the repository that a rule folder leads to, links followed. */
 	folders(dir: string): Promise<string[]>;
 }
@@ -235,7 +239,24 @@ export async function openTrees(root: string, ref: string, signal: AbortSignal):
 			}
 			return children(rel(path)) ? { path } : undefined;
 		}
+		async function real(path: string, depth = 0): Promise<string | undefined> {
+			if (depth > 32 || !under(path, root)) return undefined;
+			const parts = relative(root, path).split(sep).filter(Boolean);
+			let here = root;
+			for (const [index, part] of parts.entries()) {
+				here = join(here, part);
+				const entry = entries.get(rel(here));
+				if (entry?.mode === SUBMODULE) return undefined;
+				if (!isLink(entry)) continue;
+				const link = await blob(entry!.oid), target = resolve(dirname(here), link, ...parts.slice(index + 1));
+				if (isAbsolute(link) || !under(target, root)) return undefined;
+				await include([join(root, relative(root, target).split(sep)[0]!)]);
+				return real(target, depth + 1);
+			}
+			return path;
+		}
 		return {
+			real,
 			reset: () => { folders = undefined; },
 			async file(path) {
 				const found = await locate(path);

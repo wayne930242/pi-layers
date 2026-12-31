@@ -1,7 +1,8 @@
+import { homedir } from "node:os";
 import { basename, join, relative, sep } from "node:path";
 import { budgetOf, sizeOf } from "./budget.ts";
 import { deadReferences, repeats, type SessionView, textAfter } from "./checks.ts";
-import { type Desk, type Doc, kindOf, type Level, type Repo, tilde, USER } from "./desk.ts";
+import { cost, type Desk, type Doc, kindOf, type Level, type Repo, tilde, USER } from "./desk.ts";
 import { type Addition, entriesOf, hasEntries, letters, mentions, rewrite, sentencesOf } from "./entries.ts";
 import { type Change, NEXT } from "./next.ts";
 import { type Ask, describeFinding, type Finding, freshReading } from "./reader.ts";
@@ -57,6 +58,8 @@ const list = (lines: Iterable<string>) => [...lines].map((line) => `\n- ${line}`
 function neutral(reason: string, said: readonly string[]): string {
 	const text = reason.trim();
 	if (!text) throw new Refusal("give a reason for the commit message, in neutral words");
+	const local = /(?:^|[\s"'`(<])((?:~|\/(?:Users|home|private|Volumes))\/\S*|[A-Za-z]:\\\S*)/.exec(text)?.[1];
+	if (local) throw new Refusal(`the reason names a path of this computer (${local}); others can read the commit, so leave it out`);
 	const spoken = said.map(letters).join("\0");
 	for (const [key, sentence] of sentencesOf(text)) if (spoken.includes(key)) throw new Refusal(`the reason quotes the conversation (${JSON.stringify(sentence)}); others can read the commit, so say it in neutral words`);
 	return text;
@@ -91,7 +94,7 @@ interface Place {
 }
 
 /** The file and the place the new wording goes to. */
-function placeOf(desk: Desk, level: Level, edit: Edit, text: string, dropped: readonly Match[]): Place {
+async function placeOf(desk: Desk, level: Level, edit: Edit, text: string, dropped: readonly Match[]): Promise<Place> {
 	const { form, file, paths, under } = edit;
 	const at = (doc: Doc) => dropped.find((match) => match.doc === doc && !match.open)?.id;
 	if (form === "sentence") {
@@ -105,9 +108,10 @@ function placeOf(desk: Desk, level: Level, edit: Edit, text: string, dropped: re
 	const dir = form === "skill" ? level.skillDir : level.ruleDir;
 	if (level.name === USER || !dir) throw new Refusal(`${level.name} has no folder for a ${form}; choose a level that has one, or another form`);
 	const path = form === "skill" ? join(dir, file, "SKILL.md") : join(dir, `${file.replace(/\.md$/, "")}.md`);
-	const known = level.loads.find(({ doc }) => doc.key === path)?.doc, doc = known ?? desk.fresh(path, level.repo);
+	const doc = await desk.place(path, level.repo), known = level.loads.some((load) => load.doc === doc) ? doc : undefined;
+	if (form !== "skill" && !known && doc.text) throw new Refusal(`${doc.file} exists and is not loaded as a rule of ${level.name}; choose another name`);
 	if (form === "skill") {
-		const taken = desk.options.target === "branch" ? doc.disk !== undefined : doc.repo?.files.has(relative(doc.repo.root, path).split(sep).join("/"));
+		const taken = desk.options.target === "branch" ? doc.disk !== undefined : doc.repo?.files.has(relative(doc.repo.root, doc.key).split(sep).join("/"));
 		if (taken) throw new Refusal(`the skill ${file} exists; change it as the project changes its skills`);
 		if (!/^---\n(?=[\s\S]*?^name:\s*\S)(?=[\s\S]*?^description:\s*\S)[\s\S]*?\n---\n/m.test(text)) throw new Refusal("a skill needs a header with name and description");
 		return { doc, level, addition: { text }, skill: true };
@@ -134,7 +138,9 @@ async function viewsOf(desk: Desk, found: Found, place: Place | undefined): Prom
 		return { name, docs: [...new Set([...levels.flatMap((level) => level.loads.map(({ doc }) => doc)), ...at, ...more])] };
 	};
 	const nested = (repo: Repo) => found.matches.filter(({ doc }) => doc.repo === repo).map(({ doc }) => doc);
-	const views = [view(`a session in ${found.levels.at(-1)!.name}`, found.levels)];
+	const views = [view(`a session in ${found.levels.at(-1)!.name}`, found.levels)], loaded = new Set(views[0]!.docs);
+	// A session in a folder below loads its own file beside the levels.
+	for (const doc of new Set(found.matches.map(({ doc }) => doc))) if (doc.repo && own.has(doc.repo) && !loaded.has(doc)) views.push(view(`a session at ${doc.file}`, found.levels, [doc]));
 	for (const repo of others) views.push(view(`a session in ${tilde(repo.logical)}`, await desk.chain(repo.root), nested(repo)));
 	return views;
 }
@@ -158,7 +164,7 @@ export async function apply(desk: Desk, query: Query, edit: Edit, means: Means):
 	if (!text && !dropped.length && !restored.length) throw new Refusal("nothing to do: no new text, and every entry is kept");
 	const wording = dropped.filter(({ id, open }) => open !== "added" && given.get(id)!.answer !== "remove");
 	if (!text && wording.length) throw new Refusal(`merge and replace need the new text: ${wording.map(({ id }) => id).join(", ")}`);
-	const place = text ? placeOf(desk, chosen, edit, text, dropped) : undefined;
+	const place = text ? await placeOf(desk, chosen, edit, text, dropped) : undefined;
 
 	// The new state of every file.
 	const after = new Map<Doc, string | undefined>();
@@ -180,8 +186,9 @@ export async function apply(desk: Desk, query: Query, edit: Edit, means: Means):
 	const now = [...after].filter(([doc]) => !later(doc));
 	for (const [doc] of now) {
 		if (doc.write) continue;
+		if (target === "branch" && doc.why) throw new Refusal(`${doc.file} cannot be changed: ${doc.why}`);
 		if (target === "branch") throw new Refusal(`${doc.file} is not in this checkout; target "branch" changes only its files. Keep that entry, or use target "next"`);
-		throw new Refusal(`${doc.file} cannot be changed: ${doc.repo?.reason ?? "it is in no repository"}`);
+		throw new Refusal(`${doc.file} cannot be changed: ${doc.repo ? doc.repo.reason ?? doc.why : "it is in no repository"}`);
 	}
 	const repos = [...new Set(now.flatMap(([doc]) => (doc.write === "commit" ? [doc.repo!] : [])))];
 	for (const repo of repos) await writable(repo);
@@ -194,14 +201,18 @@ export async function apply(desk: Desk, query: Query, edit: Edit, means: Means):
 	const news = place ? [{ doc: place.doc, skill: place.skill }] : [];
 	const views = await viewsOf(desk, found, place);
 	for (const level of found.levels) {
-		const before = sizeOf(level), size = sizeOf(level, after, level === chosen ? news : []), budget = budgetOf(desk, level);
+		// A file the new wording goes to may have stood there without this session loading it.
+		const unseen = level === chosen && place && !place.skill && !level.loads.some(({ doc }) => doc === place.doc) ? cost(place.doc.file, place.doc.text) : 0;
+		const before = sizeOf(level) + unseen, size = sizeOf(level, after, level === chosen ? news : []), budget = budgetOf(desk, level);
 		if (size > budget && size > before) problems.push(`${level.name} would always load ${size} bytes, over its budget of ${budget}. Take ${size - Math.max(budget, before)} bytes out of the same level in this edit, use a cheaper form, or, when nothing there can go, ask the user, who can set "budget" for ${JSON.stringify(tilde(level.logical))} in ${desk.trust.file}`);
 	}
 	const twice = repeats(views, after, added);
 	problems.push(...twice.blocking.map((line) => `stands twice in what one session loads: ${line}`));
 	notes.push(...twice.others.map((line) => `an older repeat: ${line}`));
 	if (place) {
-		problems.push(...deadReferences(text!, place.doc, chosen, after).map((name) => `names ${name}, which does not exist in the version it lands on`));
+		const replaced = dropped.map(({ text }) => text);
+		if (place.doc.write === "commit" && text!.includes(homedir()) && !replaced.some((old) => old.includes(homedir()))) problems.push(`names ${homedir()}, a path of this computer; others read the file, so write "~"`);
+		problems.push(...(await deadReferences(text!, place.doc, chosen, after, replaced, signal)).map((name) => `names ${name}, which does not exist in the version it lands on`));
 		if (edit.form === "stream") {
 			const failed = await means.samples(place.doc.key, text!);
 			if (!failed) problems.push("no extension here runs the samples of a stream rule, so it cannot be checked; choose another form");

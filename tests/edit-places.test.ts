@@ -1,0 +1,158 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { edit, entries, ids, look, next, NEXT, project, publish, read, ref, refused, repository, save, umbrella, workspace } from "./edit-fixture.ts";
+import { git, put } from "./fixture.ts";
+
+// Where an edit goes when the file is behind a link, in a submodule, not loaded by this session, or in a repository nobody trusts.
+
+const notes = "- Write release notes for users.", ask = (level: string) => ({ words: ["release notes"], level });
+const rule = { form: "rule", paths: ["db/**"], text: "Write a down step for each migration." };
+
+test("a level whose file this session does not load keeps its text", async (t) => {
+	const { h, root } = umbrella(t, { "AGENTS.md": "# Umbrella\n\n- One old statement.\n" });
+	await edit(h, ask(root), { text: notes });
+	assert.equal(next(root), `# Umbrella\n\n- One old statement.\n${notes}\n`);
+});
+
+test("a level that has CLAUDE.md gets no AGENTS.md beside it, which would hide it", async (t) => {
+	const { h, root } = umbrella(t, { "CLAUDE.md": "- One old statement.\n", ".pi/layer.json": "{}" });
+	await edit(h, ask(root), { text: notes });
+	assert.throws(() => next(root));
+	assert.equal(next(root, "CLAUDE.md"), `- One old statement.\n${notes}\n`);
+});
+
+test("a file this session does not load counts in full for the budget", async (t) => {
+	const long = Array.from({ length: 40 }, (_, i) => `- Statement number ${i} of the umbrella takes some room of its own.\n`).join("");
+	const { h, root } = umbrella(t, { "AGENTS.md": long });
+	await refused([root], () => edit(h, ask(root), { text: notes }), /over its budget/);
+	await edit(h, { words: ["number 7 ", ...ask(root).words], level: root }, { text: notes, answer: () => "replace" });
+	assert.doesNotMatch(next(root), /number 7 /);
+});
+
+/** A repository whose `.agents/<name>` is a link to another folder. */
+function linked(t: Parameters<typeof project>[0], name: string, target: string, files: Record<string, string>) {
+	const space = project(t, files);
+	mkdirSync(join(space.main, ".agents"));
+	symlinkSync(target, join(space.main, ".agents", name));
+	save(space.main);
+	publish(space.main);
+	return space;
+}
+
+test("a rule in a linked folder goes to the folder the link names, and the link stays", async (t) => {
+	const { h, main } = linked(t, "rules", "../.claude/rules", { ".claude/rules/one.md": "Rule one says something.\n" });
+	await edit(h, { words: ["migration"], level: "." }, { ...rule, file: "db" });
+	assert.match(next(main, ".claude/rules/db.md"), /down step/);
+	assert.match(read(main, "ls-tree", NEXT, ".agents/rules"), /^120000/);
+	await refused([main], () => edit(h, { words: ["migration"], level: "." }, { ...rule, file: "one", answer: () => "keep" }), /is no rule with paths/);
+});
+
+test("a skill in a linked folder: an existing one is refused, a new one goes where the link leads", async (t) => {
+	const text = (name: string) => `---\nname: ${name}\ndescription: Does ${name}.\n---\nDo it.`, { h, main } = linked(t, "skills", "../skills", { "skills/one/SKILL.md": text("one") });
+	await refused([main], () => edit(h, { words: ["zzz"], level: "." }, { form: "skill", file: "one", text: text("one") }), /the skill one exists/);
+	await edit(h, { words: ["zzz"], level: "." }, { form: "skill", file: "two", text: text("two") });
+	assert.match(next(main, "skills/two/SKILL.md"), /Does two/);
+	assert.match(read(main, "ls-tree", NEXT, ".agents/skills"), /^120000/);
+});
+
+test("target branch never writes over a rule in a linked folder, uncommitted text included", async (t) => {
+	const { h, main, wt } = linked(t, "rules", "../.claude/rules", { ".claude/rules/db.md": "---\npaths: db/**\n---\nRule one says something.\n" });
+	git(wt, "merge", "-q", "main");
+	const file = join(wt, ".claude/rules/db.md"), mine = `${readFileSync(file, "utf8")}\nMy own line, not committed.\n`;
+	put(file, mine);
+	await edit(h, { words: ["migration"], level: ".", target: "branch" }, { form: "rule", file: "db", text: rule.text });
+	assert.equal(readFileSync(file, "utf8"), `${mine}\n${rule.text}\n`);
+	put(join(wt, ".claude/rules/other.txt"), "x");
+	assert.equal(ref(main, NEXT), "");
+});
+
+test("a listed file in a submodule is shown, and its own agents/next takes the edit", async (t) => {
+	const { h, root, a } = umbrella(t, { "AGENTS.md": "Umbrella intro line.\n", ".pi/layer.json": '{"context":["AGENTS.md","apps/a/docs/house.md"]}' });
+	const look1 = { words: ["ticket"], level: root }, same = "House rule a: name every branch after its ticket.";
+	assert.deepEqual(entries(await look(h, look1)).map(({ file }) => file), ["umbrella/apps/a/docs/house.md"]);
+	await refused([root, a], () => edit(h, look1, { text: same, answer: () => "keep" }), /stands twice/);
+	await edit(h, look1, { answer: () => "remove" });
+	assert.equal(next(a, "docs/house.md").includes("ticket"), false);
+	assert.equal(ref(root, NEXT), "");
+});
+
+test("a listed file behind a linked folder is shown and changed in place of the link", async (t) => {
+	const { h, main } = project(t, { ".pi/layer.json": '{"context":["AGENTS.md","docs/house.md"]}', "shared/house.md": "House rule: name every branch after its ticket.\n" });
+	symlinkSync("shared", join(main, "docs"));
+	save(main);
+	publish(main);
+	const ask = { words: ["ticket"], level: "." };
+	assert.deepEqual(entries(await look(h, ask)).map(({ file }) => file), ["web/shared/house.md"]);
+	await edit(h, ask, { text: "Name every branch after its ticket and its owner.", answer: () => "replace" });
+	assert.equal(next(main, "shared/house.md"), "Name every branch after its ticket and its owner.\n");
+});
+
+test("two edits landed by one squash free the removals the first one owes", async (t) => {
+	const { h, root, a } = umbrella(t), ask = { words: ["squash"], level: root };
+	await edit(h, ask, { text: "- Merge by squash, with one approval.", answer: () => "replace" });
+	await edit(h, { words: ["release notes"], level: root }, { text: notes });
+	save(root, { "AGENTS.md": next(root) }, "both at once");
+	publish(root);
+	await edit(h, ask, { answer: (entry) => (entry.includes("/apps/") ? "remove" : "keep") });
+	assert.doesNotMatch(next(a), /squash/);
+});
+
+test("refused: a sentence that a nested file of the repository has already", async (t) => {
+	const { h, main } = project(t, { "sub/AGENTS.md": `# Sub\n\n${notes}\n` });
+	let prompt = "";
+	h.reader = (text) => {
+		prompt = text;
+		return '{"findings":[]}';
+	};
+	await refused([main], () => edit(h, ask("."), { text: notes, answer: () => "keep" }), /stands twice[^]*sub\/AGENTS\.md/);
+	await edit(h, ask("."), { text: "- Release notes name the ticket.", answer: () => "keep" });
+	assert.match(prompt, /- a session at web\/sub\/AGENTS\.md: .*web\/sub\/AGENTS\.md/);
+});
+
+test("target branch commits nothing in a submodule", async (t) => {
+	const { root, a, b, session } = umbrella(t), h = session(root);
+	await refused([root, a, b], () => edit(h, { words: ["squash"], level: root, target: "branch" }, { text: "- Merge by squash, with one approval.", answer: () => "replace" }), /is not in this checkout/);
+});
+
+test("text of a repository nobody trusts is neither shown nor given to the reader", async (t) => {
+	const { root, dir, configure, session } = umbrella(t);
+	configure({ trusted: [join(dir, "elsewhere")] });
+	const h = session(root);
+	let prompt = "";
+	h.reader = (text) => {
+		prompt = text;
+		return '{"findings":[]}';
+	};
+	const report = await look(h, { words: ["squash"], level: root });
+	assert.match(report, /apps\/a: not trusted, not searched/);
+	assert.doesNotMatch(report, /Merge by squash/);
+	await edit(h, { words: ["squash"], level: root }, { text: notes });
+	assert.match(prompt, /release notes/);
+	assert.doesNotMatch(prompt, /Merge by squash/);
+});
+
+test("the user level reads a repository that `base` names only when it is trusted", async (t) => {
+	const { dir, configure, session } = workspace(t);
+	for (const name of ["own", "foreign"]) repository(join(dir, name), { "AGENTS.md": `- Squash in ${name}.\n` });
+	const base = { [join(dir, "foreign")]: "origin/HEAD" };
+	configure({ trusted: [join(dir, "own")], base });
+	const seen = async () => entries(await look(session(join(dir, "own")), { words: ["squash"], level: "user" })).map(({ file }) => file);
+	assert.deepEqual(await seen(), ["own/AGENTS.md"]);
+	configure({ trusted: [join(dir, "own"), join(dir, "foreign")], base });
+	assert.deepEqual((await seen()).sort(), ["foreign/AGENTS.md", "own/AGENTS.md"]);
+});
+
+test("two repositories of one folder name both show an entry they share", async (t) => {
+	const { dir, configure, session } = workspace(t), web = ["x", "y"].map((name) => join(dir, name, "web"));
+	for (const root of web) {
+		put(join(root, "k"), "");
+		repository(root, { "AGENTS.md": "- Merge by squash, with one approval.\n- Another line.\n" });
+	}
+	configure({ trusted: web });
+	const h = session(web[0]!), seen = await look(h, { words: ["squash"], level: "user" });
+	assert.equal(new Set(entries(seen).map(({ id }) => id)).size, 2);
+	await h.tool("layers_edit", { action: "apply", reason: "Drop the copies", answers: ids(seen, () => "remove") });
+	for (const root of web) assert.equal(next(root), "- Another line.\n");
+});

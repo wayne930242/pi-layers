@@ -47,6 +47,8 @@ export interface NextBranch {
 	move(commit: string, expected: string): Promise<void>;
 	/** The commits of the branch, local and remote, whose message has this trailer. */
 	trailers(key: string, ref: string): Promise<{ commit: string; values: string[] }[]>;
+	/** The commits of the branch, local and remote, that go on from this one. */
+	after(commit: string, ref: string): Promise<string[]>;
 	/** Whether merging `commit` into the base gives the base's own tree, at its tip or at a commit since they parted. */
 	landed(commit: string, base: string): Promise<boolean>;
 	close(): Promise<void>;
@@ -182,6 +184,10 @@ export function nextBranch(root: string, signal: AbortSignal): NextBranch {
 				const [commit, ...values] = record.trim().split("\n");
 				return { commit: commit!, values: values.filter(Boolean) };
 			});
+		},
+		async after(commit, ref) {
+			const { local, fetched } = await tips(ref);
+			return (await here(["rev-list", "--reverse", "--ancestry-path", ...[local, fetched].filter(Boolean), `^${commit}`])).split("\n").filter(Boolean);
 		},
 		close: async () => {
 			if (folder) await rm((await folder).dir, { recursive: true, force: true });

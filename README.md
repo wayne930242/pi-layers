@@ -95,10 +95,10 @@ Pi-layers adds one tool for the agent, `layers_edit`, for statements everyone on
 It never only appends: every edit answers what the instructions already say.
 
 - `look` takes the statement, a few search words and a level, and lists each level with its always-loaded size, the entries that hold a word, and removals still owed.
-  A level is a folder, or `user`. For a level above the checkout it also searches the repositories below: submodules, and for `user` those named in `base` and `trusted`.
+  A level is a folder, or `user`. For a level above the checkout it also searches the repositories below: submodules, and for `user` those named in `base` and `trusted`. Repositories you do not trust are listed, never read.
 - `apply` takes the new wording and one answer for every entry `look` returned: `keep`, `merge`, `replace` or `remove`, the last three with a reason.
   It refuses the whole edit when an entry changed or has no answer, a level passes its budget, a sentence would stand twice, or the text names a file that does not exist.
-  Then one call to the session's model, without the conversation, looks for contradictions, repeats and lost meaning. After three refusals the edit and the findings go to you.
+  Then one call to the session's model, without the conversation, looks for contradictions, repeats and lost meaning. After three refusals the edit and the findings go to you, and edits of that level rest until your next message or answer. A child session reports them to the session that started it.
 
 The wording is a sentence, a rule with `paths`, a skill or a stream rule.
 A skill cannot be changed this way once it exists.
@@ -111,6 +111,9 @@ A merged or squash-merged `agents/next` continues as a fast-forward, and a base 
 If both changed the same lines, `look` shows the open edits and one `apply` settles them.
 
 With the target `branch`, the edit is written to the current checkout and left uncommitted, for a statement that belongs to the branch's own work.
+To edit another checkout, such as a worktree you work in from outside, give a folder in it as the level.
+
+A file behind a link is edited where it stands, and a listed file in a submodule through that submodule's `agents/next`.
 
 When a statement moves to another repository, the old copies stay until the new wording has landed.
 The commit lists them as `Removes:` trailers, and `look` shows them until they are gone.
