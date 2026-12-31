@@ -1,6 +1,6 @@
 # One set of instructions per project
 
-Status: reviewed twice, 2026-12-30; part A is being built. Two parts that ship separately: reading (part A) and editing (part B).
+Status: reviewed twice, 2026-12-30; both parts are built. Two parts that ship separately: reading (part A) and editing (part B).
 
 ## Problem
 

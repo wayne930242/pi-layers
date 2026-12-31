@@ -89,6 +89,65 @@ If the read finishes later, the next prompt uses the base.
 A read that fails or takes ten seconds leaves the session on disk until the next refresh.
 An invalid base `layer.json` or a failed Git read sends only its own repository back to disk.
 
+## Edit instructions with `layers_edit`
+
+Pi-layers adds one tool for the agent, `layers_edit`, for statements everyone on a project needs, or for your own instructions.
+It never only appends: every edit answers what the instructions already say.
+
+- `look` takes the statement, a few search words and a level, and lists each level with its always-loaded size, the entries that hold a word, and removals still owed.
+  A level is a folder, or `user`. For a level above the checkout it also searches the repositories below: submodules, and for `user` those named in `base` and `trusted`.
+- `apply` takes the new wording and one answer for every entry `look` returned: `keep`, `merge`, `replace` or `remove`, the last three with a reason.
+  It refuses the whole edit when an entry changed or has no answer, a level passes its budget, a sentence would stand twice, or the text names a file that does not exist.
+  Then one call to the session's model, without the conversation, looks for contradictions, repeats and lost meaning. After three refusals the edit and the findings go to you.
+
+The wording is a sentence, a rule with `paths`, a skill or a stream rule.
+A skill cannot be changed this way once it exists.
+
+### Where an edit goes
+
+By default an edit becomes a commit on the branch `agents/next`, made from the base (`origin/HEAD`, or your `base` entry).
+No working tree changes and nothing is pushed: deliver the branch as you deliver any change, from a detached checkout or a branch of another name.
+A merged or squash-merged `agents/next` continues as a fast-forward, and a base that moved is merged in.
+If both changed the same lines, `look` shows the open edits and one `apply` settles them.
+
+With the target `branch`, the edit is written to the current checkout and left uncommitted, for a statement that belongs to the branch's own work.
+
+When a statement moves to another repository, the old copies stay until the new wording has landed.
+The commit lists them as `Removes:` trailers, and `look` shows them until they are gone.
+
+### Your own instructions
+
+An edit of the level `user` replaces `AGENTS.md` in pi's agent folder in place.
+If that file is generated, name its sources, the preferred one first:
+
+```json
+{
+  "trusted": ["~/work/shared"],
+  "sources": { "~/.pi/agent/AGENTS.md": ["~/work/private/agents.md", "~/work/public/agents.md"] }
+}
+```
+
+New wording goes to the first source; a later one changes only where one of its entries is merged, replaced or removed.
+A source in a trusted repository with a base goes through that repository's `agents/next`; any other is replaced in place.
+
+### Budgets
+
+Each level may always load 2 KB, or its size when the tool first saw it if that was more (kept in `pi-layers-sizes.json` beside `pi-layers.json`).
+Pointers to path rules and skill descriptions count.
+To allow a level more, set `"budget": { "~/work/shared": 6000 }` in `pi-layers.json`.
+
+### Plain edits
+
+While the tool is active, `edit` and `write` are blocked on the files it governs: your user file and its sources, and in a trusted repository with a base the root's context file, rule folders, listed context files and nested context files the session loaded.
+A file in an unresolved merge is free, and `bash` is not covered.
+The check starts Git only for such a file.
+
+### Stream rules
+
+`layers_edit` writes a stream rule only if an extension runs its samples.
+It emits `pi-layers:check-stream-rule` with `{ path, text, reply }`; the extension calls `reply` before its handler returns, with the list of failing samples or a promise of it.
+An empty list passes. Without an answer the rule is refused.
+
 ## Write rules
 
 Put Markdown files in a rule folder.
