@@ -370,10 +370,25 @@ test("a rule's header in the base holds no removal back; an open edit does until
 	save(root, { "AGENTS.md": "Umbrella intro line.\n\n- Use tabs for indentation, spaces for tables.\n" });
 	publish(root);
 	const drop = { answer: (entry: string) => (entry.includes("apps/b") ? "remove" : "keep") };
-	await refused([root, b], () => edit(h, { words: ["migration"], level: root }, drop), /is an open edit\. Settle the open edits/);
+	await refused([root, b], () => edit(h, { words: ["migration"], level: root }, drop), /is an open edit\. If it says the same, .* Else settle the open edits/);
 	await edit(h, { words: ["migration"], level: root }, { answer: () => "keep" });
 	await edit(h, { words: ["migration"], level: root }, drop);
 	assert.doesNotMatch(next(b), /safe to run/);
+});
+
+test("an open edit can be dropped by itself, so that the base's newer line wins", async (t) => {
+	const { h, root, b } = umbrella(t, { "AGENTS.md": "Umbrella intro line.\n\n- Merges need care.\n", ".pi/layer.json": "{}" });
+	save(b, { "AGENTS.md": "- One colleague approves, then everything becomes a single commit.\n" });
+	publish(b);
+	const ask = { words: ["Merges need", "squash", "colleague"], level: root };
+	await edit(h, { words: ["Merges need", "squash"], level: root }, { text: squash, answer: () => "replace" });
+	save(root, { "AGENTS.md": "Umbrella intro line.\n\n- Merges need care and patience.\n" });
+	publish(root);
+	await edit(h, ask, { answer: (entry) => (entry.startsWith("umbrella/AGENTS") && entry.includes("squash") ? "remove" : "keep") });
+	assert.equal(next(root), "Umbrella intro line.\n\n- Merges need care and patience.\n");
+	assert.doesNotMatch(await look(h, ask), /open edit|did not merge/);
+	await edit(h, ask, { answer: (entry) => (entry.includes("colleague") ? "remove" : "keep") });
+	assert.doesNotMatch(next(b), /colleague/);
 });
 
 test("on a branch, a checkout behind its base is named as the reason a copy stays, not agents/next", async (t) => {

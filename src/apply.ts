@@ -169,7 +169,7 @@ export async function apply(desk: Desk, query: Query, edit: Edit, means: Means):
 		const lost = dropped.find(({ id, doc, open }) => open !== "added" && given.get(id)!.answer === "remove" && doc.repo !== kept.doc.repo);
 		if (!lost || await inBase(kept)) continue;
 		const stays = `[${lost.id}] stays for now: [${kept.id}] in ${kept.doc.file}`;
-		if (kept.open === "added") throw new Refusal(`${stays} is an open edit. Settle the open edits of that repository first, in an edit that keeps [${lost.id}], then look again`);
+		if (kept.open === "added") throw new Refusal(`${stays} is an open edit. If it says the same, send its wording as the text and answer merge or replace for both. Else settle the open edits of that repository first, in an edit that keeps [${lost.id}], then look again with words that find both`);
 		throw new Refusal(`${stays} is not in its base yet. Keep [${lost.id}] until that has landed${target === "branch" ? ' (a checkout behind its base: bring it up to date, or use target "next")' : ""}. ${text ? "If the new text says the same, answer merge or replace. " : ""}If the two have nothing to do with each other, look again with words that only the first one holds`);
 	}
 	const place = text ? await placeOf(desk, chosen, edit, text, dropped) : undefined;
@@ -198,7 +198,9 @@ export async function apply(desk: Desk, query: Query, edit: Edit, means: Means):
 		if (target === "branch") throw new Refusal(`${doc.file} is not in this checkout; target "branch" changes only its files. Keep that entry, or use target "next"`);
 		throw new Refusal(`${doc.file} cannot be changed: ${doc.repo?.reason ?? doc.why ?? "it is in no repository"}`);
 	}
-	const repos = [...new Set(now.flatMap(([doc]) => (doc.write === "commit" ? [doc.repo!] : [])))];
+	// An open edit that is dropped changes no file; the commit that takes the base in settles it.
+	const settled = dropped.filter(({ open }) => open === "added").map(({ doc }) => doc);
+	const repos = [...new Set([...now.map(([doc]) => doc), ...settled].flatMap((doc) => (doc.write === "commit" ? [doc.repo!] : [])))];
 	for (const repo of repos) await writable(repo);
 	const unsettled = found.matches.filter(({ open, doc }) => open && !repos.includes(doc.repo!));
 	for (const { id } of unsettled) if (given.get(id)!.answer !== "keep") throw new Refusal(`[${id}] is an open edit of a repository this edit does not commit to; answer keep`);
